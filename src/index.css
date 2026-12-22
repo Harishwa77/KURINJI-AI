@@ -1,0 +1,80 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-canvas: #F6F7F5;
+  --color-surface: #FFFFFF;
+  --color-surface-muted: #EEF1ED;
+  --color-line: #DCE2DC;
+  --color-line-strong: #C5CEC5;
+
+  --color-ink: #131B18;
+  --color-ink-secondary: #48544F;
+  --color-ink-muted: #66736E;
+
+  --color-accent: #0E6F64;
+  --color-accent-hover: #0B5950;
+  --color-accent-soft: #E5F1EF;
+
+  --color-amber: #A65E07;
+  --color-amber-soft: #FBF1E1;
+
+  --color-crimson: #A82039;
+  --color-crimson-soft: #FAEAED;
+
+  --color-slate-blue: #28567D;
+  --color-slate-blue-soft: #E8F0F6;
+}
+
+@layer base {
+  html {
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    margin: 0;
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+    overflow-x: hidden;
+  }
+
+  button:not(:disabled),
+  a[href] {
+    cursor: pointer;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.thin-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.thin-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.thin-scroll::-webkit-scrollbar-thumb {
+  background: #C5CEC5;
+  border-radius: 3px;
+}
+
+.thin-scroll::-webkit-scrollbar-thumb:hover {
+  background: #9FA9A0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

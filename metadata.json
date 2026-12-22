@@ -1,0 +1,6 @@
+{
+  "name": "Beyond the Canopy",
+  "description": "Multimodal AI biodiversity discovery, open-set triage, nuisance-free clustering, and stress-test observatory for Nilgiri montane ecosystems.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
