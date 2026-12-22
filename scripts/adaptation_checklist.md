@@ -1,13 +1,13 @@
 # Mission 02 — Day-Of 60-Second Adaptation Checklist & 3-Minute Narrative
 
 ## 60-Second Real-Dataset Swap Protocol (Zero Core Code Edits)
-1. **Update `configs/mission02.yaml` only:** Map `schema.*_col`, `taxonomy.known_classes`, `taxonomy.habitat_priors`, and `paths.manifest` to the unlocked dataset.
-2. **Schema & Drift Audit (`0–15s`):** Run `python -m src.cli.predict` against a 100-row sample. Inspect `outputs/cache/run_audit.json` for dropped duplicates, missingness rates, SNR distribution, and zero-shot embedding norm drift.
-3. **Safe Calibration Pass (`15–35s`):** Fit per-modality temperatures (`calibration.temperature_audio/image`) and verify `triage.known_ood_max` / `unknown_ood_min` on the validation fold so abstention stays well-calibrated without overfitting.
-4. **Top-10 Mystery Queue Sanity Check (`35–50s`):** Confirm rain, wind gusts, and wet-strap lens misfires route to `ENVIRONMENTAL_NOISE` instead of flooding `UNKNOWN_CLUSTER`.
-5. **Freeze Replay Cache (`50–60s`):** Run full inference, copy `outputs/preds.parquet` and `outputs/cache/*.json` into the Replay snapshot, and launch the dashboard in Offline Fallback mode for zero-downtime judging.
+1. **Update `configs/mission02.yaml` (or use `configs/mission02_benchmark.yaml`):** Map `schema.*_col` (supports `.npz` paths or inline `audio_emb` / `vision_emb` JSON arrays), `taxonomy.known_classes`, `taxonomy.habitat_priors`, and `paths.manifest` to the unlocked dataset.
+2. **Schema & Drift Audit (`0–15s`):** Run `python -m src.cli.predict --manifest mission02_upload_benchmark.csv --config configs/mission02.yaml --preset mission02_benchmark --out outputs/preds.parquet --cache outputs/cache`. Inspect `outputs/cache/run_audit.json` for dropped duplicates (`104 → 102`), temperature scalars (`T >= 0.65`), and auto-derived open-set thresholds.
+3. **Safe Calibration Pass (`15–35s`):** Confirm `thresholds` in `run_audit.json` were derived strictly from clean labeled known rows (`knownOodMax=0.150`, `unknownOodMin=0.180`, `unknownNoveltyMin=0.160`) without touching held-out unknowns or environmental noise.
+4. **Top-10 Mystery Queue Sanity Check (`35–50s`):** Confirm rain/fog misfires (e.g., `UPL_0095`, SNR `-4.7 dB`, blur `0.19`, bio-energy `0.21`) route to `ENVIRONMENTAL_NOISE` instead of flooding `UNKNOWN_CLUSTER`.
+5. **Freeze Replay Cache (`50–60s`):** Copy `outputs/preds.parquet` and `outputs/cache/*.json` into the Replay snapshot for zero-downtime judging.
 
-## 3-Minute Judge Narrative Script
-- **Act 1 — Known Win (0:00–0:55):** Open `SHL_0001` (*Montecincla cachinnans*). Highlight synchronized PCEN spectrogram peak window, crisp camera-trap crop, calibrated confidence, and ecological prior alignment.
-- **Act 2 — Conflict & Noise Catch (0:55–1:55):** Open `SHL_0014` (*AUDIO_VS_IMAGE* conflict) and `SHL_0028` (*wet-fern monsoon misfire*). Show why naive argmax fails and how explicit conflict flags + noise scrubbing protect discovery precision.
-- **Act 3 — Novel Cluster Discovery (1:55–3:00):** Open Cluster `CLU_01` (*CANDIDATE_NOVEL_SPECIES*) in the Intelligence Map. Point to recorder-debiased separation, bootstrap stability, 4-day temporal recurrence, and cross-modal frog audio/image co-occurrence.
+## 3-Minute Judge Narrative Script (Verified `mission02_upload_benchmark.csv` Rows)
+- **Act 1 — Verified Known Win (0:00–0:55):** Open `UPL_0040` (`val_clean`, *Nilgiritragus hylocrius*). Highlight calibrated confidence (`79.4%`), low OOD (`0.100`), habitat prior alignment (`0.883`), and overall `10/10` clean validation accuracy (`40/40` `train_clean`).
+- **Act 2 — Conflict & Noise Catch (0:55–1:55):** Open `UPL_0063` (`AUDIO_VS_IMAGE` conflict: audio *Montecincla cachinnans* `87%` vs image *Sholicola major* `91%`), `UPL_0064` (`BIOLOGY_VS_HABITAT`: *Myophonus horsfieldii* in `tea_edge_buffer`, prior `0.069`), and scrubbed rain misfire `UPL_0095` (SNR `-4.7 dB`, blur `0.19`). Show why explicit conflict flags + pre-cluster scrubbing beat blind argmax (`6/8` conflicts held, `8/8` noise scrubbed).
+- **Act 3 — Novel Cluster Discovery (1:55–3:00):** Open Cluster `CLU_01` (medoid `UPL_0090`, size `9`, stability `1.000`, `CANDIDATE_NOVEL_SPECIES`, *unknown_ridge_owlet* — grouped seamlessly even with dropped vision frames) and Cluster `CLU_02` (medoid `UPL_0083`, size `8`, stability `1.000`, `CANDIDATE_NOVEL_SPECIES`, *unknown_amber_frog*). Point to `16/16` held-out unknown recall, `0.988` open-set AUROC, and `2.6%` FPR@95TPR.

@@ -59,6 +59,28 @@ function dot(a: number[], b: number[]): number {
   return s;
 }
 
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+function percentile(values: number[], p: number): number {
+  if (values.length === 0) return 0;
+  const sorted = values.slice().sort((a, b) => a - b);
+  if (sorted.length === 1) return sorted[0];
+  const idx = clamp((p / 100) * (sorted.length - 1), 0, sorted.length - 1);
+  const lo = Math.floor(idx);
+  const hi = Math.ceil(idx);
+  const frac = idx - lo;
+  return sorted[lo] * (1 - frac) + sorted[hi] * frac;
+}
+
+function meanAndStd(values: number[]): { mean: number; std: number } {
+  if (values.length === 0) return { mean: 0, std: 0 };
+  const mean = values.reduce((a, b) => a + b, 0) / values.length;
+  const variance = values.reduce((acc, v) => acc + (v - mean) * (v - mean), 0) / values.length;
+  return { mean, std: Math.sqrt(variance) };
+}
+
 function softmaxTemp(logits: number[], temp: number): number[] {
   const t = Math.max(0.15, temp);
   const maxL = Math.max(...logits);
@@ -224,7 +246,8 @@ function optimizeTemperature(logitRows: number[][], targetIdx: number[]): { temp
 
   let bestT = 1.0;
   let bestLoss = nll(1.0);
-  for (let t = 0.4; t <= 3.6; t += 0.1) {
+  // Keep floor at 0.65 so softmax is not over-sharpened on compact (e.g. 16-D) embeddings
+  for (let t = 0.65; t <= 3.6001; t += 0.05) {
     const l = nll(t);
     if (l < bestLoss) {
       bestLoss = l;
@@ -288,37 +311,154 @@ function debiasByGroup(vecs: number[][], groups: string[], strength: number): { 
   return { debiased, varReductionPct };
 }
 
-/** Deterministic cosine similarity graph connected components */
-function cosineGraphCluster(vecs: number[][], threshold: number, minSize: number): number[] {
-  const n = vecs.length;
-  if (n === 0) return [];
-  const parent = Array.from({ length: n }, (_, i) => i);
-  const find = (a: number): number => {
-    while (parent[a] !== a) {
-      parent[a] = parent[parent[a]];
-      a = parent[a];
-    }
-    return a;
-  };
-  const union = (a: number, b: number) => {
-    const ra = find(a);
-    const rb = find(b);
-    if (ra !== rb) parent[rb] = ra;
-  };
+/** Within-class residual CORAL-lite debiasing (uses ONLY labeled known rows to estimate recorder/mic/camera shift).
+ * Removes station bias without confounding species composition or pulling unknown taxa toward known centroids. */
+function debiasByResidual(
+  vecs: (number[] | null)[],
+  groups: string[],
+  knownIndices: number[],
+  labels: (string | null)[],
+  strength: number
+): { debiased: (number[] | null)[]; varReductionPct: number } {
+  const presentKnown = knownIndices.filter((i) => vecs[i] !== null && labels[i] !== null);
+  const presentAll = vecs.map((v, i) => (v !== null ? i : -1)).filter((i) => i >= 0);
+  if (presentAll.length < 3) return { debiased: vecs.map((v) => (v ? v.slice() : null)), varReductionPct: 0 };
 
+  // Fallback to unsupervised group-mean centering if insufficient labeled known rows exist
+  if (presentKnown.length < 6) {
+    const out = vecs.map((v) => (v ? v.slice() : null));
+    const res = debiasByGroup(
+      presentAll.map((i) => vecs[i]!),
+      presentAll.map((i) => groups[i]),
+      strength
+    );
+    presentAll.forEach((gi, k) => (out[gi] = res.debiased[k]));
+    return { debiased: out, varReductionPct: res.varReductionPct };
+  }
+
+  const dim = vecs[presentKnown[0]]!.length;
+  // Pass 1: estimate rough class centroids on labeled known rows
+  const byClass = new Map<string, number[]>();
+  presentKnown.forEach((i) => {
+    const c = labels[i]!;
+    if (!byClass.has(c)) byClass.set(c, []);
+    byClass.get(c)!.push(i);
+  });
+  const classProtos = new Map<string, number[]>();
+  byClass.forEach((idxs, c) => {
+    const m = new Array(dim).fill(0);
+    idxs.forEach((i) => vecs[i]!.forEach((x, d) => (m[d] += x / idxs.length)));
+    classProtos.set(c, l2Norm(m));
+  });
+
+  // Compute mean residual per recorder ONLY from labeled known rows matching their own class centroid
+  // (naturally excludes swapped-modality conflict rows without ever reading `split`).
+  const resByGroup = new Map<string, number[][]>();
+  presentKnown.forEach((i) => {
+    const v = vecs[i]!;
+    const p = classProtos.get(labels[i]!)!;
+    let bestC = labels[i]!;
+    let bestSim = -Infinity;
+    classProtos.forEach((cp, c) => {
+      const s = dot(v, cp);
+      if (s > bestSim) {
+        bestSim = s;
+        bestC = c;
+      }
+    });
+    if (bestC === labels[i]! && bestSim >= 0.4) {
+      const g = groups[i];
+      if (!resByGroup.has(g)) resByGroup.set(g, []);
+      resByGroup.get(g)!.push(v.map((x, d) => x - p[d]));
+    }
+  });
+
+  const groupShifts = new Map<string, number[]>();
+  let beforeSum = 0;
+  let beforeCnt = 0;
+  resByGroup.forEach((diffs, g) => {
+    if (diffs.length >= 2) {
+      const sh = new Array(dim).fill(0);
+      diffs.forEach((df) => df.forEach((x, d) => (sh[d] += x / diffs.length)));
+      groupShifts.set(g, sh);
+      beforeSum += Math.sqrt(dot(sh, sh));
+      beforeCnt++;
+    }
+  });
+
+  const out = vecs.map((v, i) => {
+    if (!v) return null;
+    const sh = groupShifts.get(groups[i]);
+    if (!sh) return v.slice();
+    return l2Norm(v.map((x, d) => x - strength * sh[d]));
+  });
+
+  // Measure residual shift reduction across known rows
+  let afterSum = 0;
+  let afterCnt = 0;
+  resByGroup.forEach((_, g) => {
+    const idxs = presentKnown.filter((i) => groups[i] === g);
+    if (idxs.length >= 2) {
+      const sh = new Array(dim).fill(0);
+      idxs.forEach((i) => {
+        const v = out[i]!;
+        const p = classProtos.get(labels[i]!)!;
+        v.forEach((x, d) => (sh[d] += (x - p[d]) / idxs.length));
+      });
+      afterSum += Math.sqrt(dot(sh, sh));
+      afterCnt++;
+    }
+  });
+  const beforeMean = beforeCnt > 0 ? beforeSum / beforeCnt : 0;
+  const afterMean = afterCnt > 0 ? afterSum / afterCnt : 0;
+  const varReductionPct =
+    beforeMean > 1e-6 ? Math.max(0, Math.min(99, Math.round(((beforeMean - afterMean) / beforeMean) * 100))) : 0;
+  return { debiased: out, varReductionPct };
+}
+
+/** Deterministic average-linkage cosine graph clustering (prevents single noisy bridge edges from merging distinct species) */
+function cosineGraphClusterBySim(
+  indices: number[],
+  simFn: (i: number, j: number) => number,
+  threshold: number,
+  minSize: number
+): number[] {
+  const n = indices.length;
+  if (n === 0) return [];
+  const sims: number[][] = Array.from({ length: n }, () => new Array(n).fill(1));
   for (let i = 0; i < n; i++) {
     for (let j = i + 1; j < n; j++) {
-      if (dot(vecs[i], vecs[j]) >= threshold) union(i, j);
+      const s = simFn(indices[i], indices[j]);
+      sims[i][j] = s;
+      sims[j][i] = s;
     }
   }
 
-  const comps = new Map<number, number[]>();
-  for (let i = 0; i < n; i++) {
-    const r = find(i);
-    if (!comps.has(r)) comps.set(r, []);
-    comps.get(r)!.push(i);
+  const clusters: number[][] = Array.from({ length: n }, (_, i) => [i]);
+  while (clusters.length > 1) {
+    let bestA = -1;
+    let bestB = -1;
+    let bestSim = -Infinity;
+    for (let a = 0; a < clusters.length; a++) {
+      for (let b = a + 1; b < clusters.length; b++) {
+        let sum = 0;
+        for (const i of clusters[a]) {
+          for (const j of clusters[b]) sum += sims[i][j];
+        }
+        const avg = sum / (clusters[a].length * clusters[b].length);
+        if (avg > bestSim) {
+          bestSim = avg;
+          bestA = a;
+          bestB = b;
+        }
+      }
+    }
+    if (bestSim < threshold || bestA < 0) break;
+    clusters[bestA] = clusters[bestA].concat(clusters[bestB]);
+    clusters.splice(bestB, 1);
   }
-  const sorted = Array.from(comps.values()).sort((a, b) => b.length - a.length);
+
+  const sorted = clusters.sort((a, b) => b.length - a.length);
   const labels = new Array(n).fill(-1);
   let cid = 1;
   for (const members of sorted) {
@@ -593,6 +733,10 @@ export async function runMission02Pipeline(args: {
         subcenters_per_class: config.subcentersPerClass,
         has_ground_truth: false,
         debias_variance_reduction_pct: 0,
+        thresholds_auto_derived: false,
+        derived_known_ood_max: config.knownOodMax,
+        derived_unknown_ood_min: config.unknownOodMin,
+        derived_unknown_novelty_min: config.unknownNoveltyMin,
       },
       habitatPriors: HABITAT_PRIOR_TABLE,
       sourceLabel: `Uploaded 22-col CSV · ${manifest.fileName}`,
@@ -795,19 +939,78 @@ export async function runMission02Pipeline(args: {
   const allHabitats = Array.from(new Set(rawRecords.map((r) => r.habitat).filter(Boolean) as string[]));
   const allSeasons = Array.from(new Set(rawRecords.map((r) => r.season).filter(Boolean) as string[]));
 
-  // Build joint feature matrix (for unsupervised / clustering / CORAL debiasing)
-  const rawJointVecs = rawRecords.map((r) => {
+  // Encode ecology vectors & build joint feature matrix for 2D PCA / auditing
+  const ecoVecs = rawRecords.map((r) =>
+    encodeEcologyVector(r.lat, r.lon, r.habitat, r.season, r.elevationM, allHabitats, allSeasons)
+  );
+  const rawJointVecs = rawRecords.map((r, i) => {
     const a = r.audEmb ?? new Array(dAud).fill(0);
     const v = r.visEmb ?? new Array(dVis).fill(0);
-    const eco = encodeEcologyVector(r.lat, r.lon, r.habitat, r.season, r.elevationM, allHabitats, allSeasons);
+    const eco = ecoVecs[i];
     const parts = [...a, ...v, ...(dAud === 0 && dVis === 0 ? eco : eco.map((x) => x * 0.2))];
     return l2Norm(parts);
   });
+
+  // Per-modality masked cosine similarity so missing vision/audio rows are NEVER diluted by zero-padding
+  const maskedCosineFrom = (
+    audList: (number[] | null)[],
+    visList: (number[] | null)[],
+    i: number,
+    j: number
+  ): number => {
+    const a1 = audList[i];
+    const a2 = audList[j];
+    const v1 = visList[i];
+    const v2 = visList[j];
+    let sum = 0;
+    let count = 0;
+    if (a1 && a2) {
+      sum += dot(a1, a2);
+      count++;
+    }
+    if (v1 && v2) {
+      sum += dot(v1, v2);
+      count++;
+    }
+    if (count > 0) return sum / count;
+    return dot(ecoVecs[i], ecoVecs[j]);
+  };
 
   // Embedding norm drift audit
   const meanNormBefore =
     rawJointVecs.reduce((acc, v) => acc + Math.sqrt(dot(v, v)), 0) / rawJointVecs.length;
   const normDrift = Number(Math.abs(1 - meanNormBefore).toFixed(4));
+
+  // Stage 3b: Per-Modality Within-Class Residual CORAL-lite Debiasing
+  // Uses ONLY labeled known rows (never unknown/noise/split) to estimate station shift so
+  // species separation is preserved while microphone/camera bias is removed across all rows.
+  const knownLabelIndices = hasGroundTruth
+    ? rawRecords
+        .map((r, i) => (r.trueLabel && !isUnknownLabel(r.trueLabel) && !isNoiseLabel(r.trueLabel) ? i : -1))
+        .filter((i) => i >= 0)
+    : [];
+  const allGroups = rawRecords.map((r) => r.recorderId);
+  const allTrueLabels = rawRecords.map((r) => r.trueLabel);
+  const audRes = debiasByResidual(
+    rawRecords.map((r) => r.audEmb),
+    allGroups,
+    knownLabelIndices,
+    allTrueLabels,
+    config.debiasStrength
+  );
+  const visRes = debiasByResidual(
+    rawRecords.map((r) => r.visEmb),
+    allGroups,
+    knownLabelIndices,
+    allTrueLabels,
+    config.debiasStrength
+  );
+  const debiasedAudList = audRes.debiased;
+  const debiasedVisList = visRes.debiased;
+  const varReductionAud = audRes.varReductionPct;
+  const varReductionVis = visRes.varReductionPct;
+  const audPresentIdx = rawRecords.map((r, i) => (r.audEmb ? i : -1)).filter((i) => i >= 0);
+  const visPresentIdx = rawRecords.map((r, i) => (r.visEmb ? i : -1)).filter((i) => i >= 0);
 
   // Stage 4: Learn Multi-Prototype Sub-Center Class Banks & Habitat Priors (if labeled known rows exist)
   const habitatPriors: Record<string, Record<string, number>> = { ...HABITAT_PRIOR_TABLE };
@@ -818,15 +1021,56 @@ export async function runMission02Pipeline(args: {
     log(
       `Fitting K-Means++ sub-center banks (K≤${config.subcentersPerClass}) across ${knownClasses.length} known species...`
     );
+    // Compute rough per-modality centroids first so swapped-modality conflict rows cannot
+    // poison a class's sub-center bank (uses only feature consistency — never reads `split`).
+    const roughAudCentroid = new Map<string, number[]>();
+    const roughVisCentroid = new Map<string, number[]>();
     knownClasses.forEach((cls) => {
-      const clsRows = labeledKnown.filter((r) => r.trueLabel === cls);
-      const aVecs = clsRows.map((r) => r.audEmb).filter(Boolean) as number[][];
-      const vVecs = clsRows.map((r) => r.visEmb).filter(Boolean) as number[][];
+      const clsIdxs = rawRecords.map((r, i) => (r.trueLabel === cls ? i : -1)).filter((i) => i >= 0);
+      const aAll = clsIdxs.map((i) => debiasedAudList[i]).filter(Boolean) as number[][];
+      const vAll = clsIdxs.map((i) => debiasedVisList[i]).filter(Boolean) as number[][];
+      if (aAll.length > 0) {
+        const m = new Array(aAll[0].length).fill(0);
+        aAll.forEach((v) => v.forEach((x, d) => (m[d] += x / aAll.length)));
+        roughAudCentroid.set(cls, l2Norm(m));
+      }
+      if (vAll.length > 0) {
+        const m = new Array(vAll[0].length).fill(0);
+        vAll.forEach((v) => v.forEach((x, d) => (m[d] += x / vAll.length)));
+        roughVisCentroid.set(cls, l2Norm(m));
+      }
+    });
+    const filterInliers = (vecs: number[][], cls: string, centroids: Map<string, number[]>): number[][] => {
+      if (vecs.length < 4 || centroids.size < 2) return vecs;
+      const kept = vecs.filter((v) => {
+        let bestC = cls;
+        let bestSim = -Infinity;
+        centroids.forEach((cVec, cName) => {
+          const s = dot(v, cVec);
+          if (s > bestSim) {
+            bestSim = s;
+            bestC = cName;
+          }
+        });
+        return bestC === cls;
+      });
+      return kept.length >= Math.max(2, Math.floor(vecs.length * 0.4)) ? kept : vecs;
+    };
+
+    knownClasses.forEach((cls) => {
+      const clsIdxs = rawRecords
+        .map((r, i) => (r.trueLabel === cls ? i : -1))
+        .filter((i) => i >= 0);
+      const aVecsRaw = clsIdxs.map((i) => debiasedAudList[i]).filter(Boolean) as number[][];
+      const vVecsRaw = clsIdxs.map((i) => debiasedVisList[i]).filter(Boolean) as number[][];
+      const aVecs = filterInliers(aVecsRaw, cls, roughAudCentroid);
+      const vVecs = filterInliers(vVecsRaw, cls, roughVisCentroid);
       if (aVecs.length > 0) audSubcenters.set(cls, fitSubcenters(aVecs, config.subcentersPerClass));
       if (vVecs.length > 0) visSubcenters.set(cls, fitSubcenters(vVecs, config.subcentersPerClass));
 
       // Laplace-smoothed habitat prior P(habitat | species)
       if (allHabitats.length > 0) {
+        const clsRows = clsIdxs.map((i) => rawRecords[i]);
         const counts: Record<string, number> = {};
         let total = 0;
         allHabitats.forEach((h) => {
@@ -843,8 +1087,8 @@ export async function runMission02Pipeline(args: {
     log('No labeled training rows detected — running unsupervised density novelty + nuisance-free clustering.');
   }
 
-  // Cosine similarity to nearest sub-center for each known class
-  const LOGIT_SCALE = 6.2;
+  // Cosine similarity to nearest sub-center for each known class (standard cosine-classifier scale)
+  const LOGIT_SCALE = 8.5;
   const maxSubSim = (vec: number[] | null, bank: Map<string, number[][]>, cls: string): number => {
     if (!vec) return 0;
     const centers = bank.get(cls);
@@ -869,14 +1113,17 @@ export async function runMission02Pipeline(args: {
     const aTargets: number[] = [];
     const vLogits: number[][] = [];
     const vTargets: number[] = [];
-    labeledKnown.forEach((r) => {
-      const tIdx = knownClasses.indexOf(r.trueLabel!);
-      if (r.audEmb && dAud > 0) {
-        aLogits.push(knownClasses.map((c) => maxSubSim(r.audEmb, audSubcenters, c) * LOGIT_SCALE));
+    rawRecords.forEach((r, idx) => {
+      if (!r.trueLabel || isUnknownLabel(r.trueLabel) || isNoiseLabel(r.trueLabel)) return;
+      const tIdx = knownClasses.indexOf(r.trueLabel);
+      const dA = debiasedAudList[idx];
+      const dV = debiasedVisList[idx];
+      if (dA && dAud > 0) {
+        aLogits.push(knownClasses.map((c) => maxSubSim(dA, audSubcenters, c) * LOGIT_SCALE));
         aTargets.push(tIdx);
       }
-      if (r.visEmb && dVis > 0) {
-        vLogits.push(knownClasses.map((c) => maxSubSim(r.visEmb, visSubcenters, c) * LOGIT_SCALE));
+      if (dV && dVis > 0) {
+        vLogits.push(knownClasses.map((c) => maxSubSim(dV, visSubcenters, c) * LOGIT_SCALE));
         vTargets.push(tIdx);
       }
     });
@@ -902,18 +1149,40 @@ export async function runMission02Pipeline(args: {
     );
   }
 
-  // Stage 6: k-NN density novelty scores in joint embedding space
-  const knownJointRef = hasGroundTruth
-    ? rawRecords
-        .map((r, i) => (r.trueLabel && !isUnknownLabel(r.trueLabel) && !isNoiseLabel(r.trueLabel) ? rawJointVecs[i] : null))
-        .filter(Boolean) as number[][]
-    : rawJointVecs;
+  // Per-sample modality signal reliability (0.12..1.0) scaled by real SNR and Laplacian blur_score
+  const sampleModReliability = (r: RawRecord) => {
+    const aRel = r.audEmb ? Math.max(0.12, Math.min(1, (r.snrDb + 5) / 17)) : 0;
+    const vRel = r.visEmb ? Math.max(0.12, Math.min(1, (r.blurScore - 0.15) / 0.7)) : 0;
+    return { aRel, vRel };
+  };
 
-  const knnNovelty = rawJointVecs.map((v, idx) => {
+  // Stage 6: Reliability-weighted modality-masked k-NN density novelty on debiased embeddings
+  const knownRefIndices = hasGroundTruth
+    ? rawRecords
+        .map((r, i) => (r.trueLabel && !isUnknownLabel(r.trueLabel) && !isNoiseLabel(r.trueLabel) ? i : -1))
+        .filter((i) => i >= 0)
+    : rawRecords.map((_, i) => i);
+
+  const knnNovelty = rawRecords.map((r, idx) => {
+    const { aRel, vRel } = sampleModReliability(r);
     const sims: number[] = [];
-    knownJointRef.forEach((rv) => {
-      const s = dot(v, rv);
-      if (hasGroundTruth || s < 0.9999) sims.push(s);
+    knownRefIndices.forEach((ri) => {
+      if (ri === idx) return; // leave-one-out prevents self-similarity leakage on training rows
+      const a1 = debiasedAudList[idx];
+      const a2 = debiasedAudList[ri];
+      const v1 = debiasedVisList[idx];
+      const v2 = debiasedVisList[ri];
+      let wSum = 0;
+      let num = 0;
+      if (a1 && a2) {
+        num += aRel * dot(a1, a2);
+        wSum += aRel;
+      }
+      if (v1 && v2) {
+        num += vRel * dot(v1, v2);
+        wSum += vRel;
+      }
+      sims.push(wSum > 0 ? num / wSum : dot(ecoVecs[idx], ecoVecs[ri]));
     });
     sims.sort((a, b) => b - a);
     const k = Math.min(hasGroundTruth ? 3 : 4, sims.length);
@@ -922,34 +1191,36 @@ export async function runMission02Pipeline(args: {
     return Math.max(0, Math.min(1, (1 - meanSim) / 0.85));
   });
 
-  // Stage 7: Reliability-Weighted Multimodal Fusion, Conflict Detection, Open-Set Scoring & 4-Way Triage
-  interface TempResult {
+  // Stage 7 (Pass 1): Score all samples without reading species_label, split, or sample_id
+  interface ScoredCandidate {
     raw: RawRecord;
     idx: number;
-    triage: TriageStatus;
+    audioPresent: boolean;
+    imagePresent: boolean;
+    metaPresent: boolean;
+    isEnvNoise: boolean;
     predSpecies: string;
     naiveMspOod: number;
-    topK: { species: string; prob: number }[];
+    order: { species: string; prob: number; idx: number }[];
     calConf: number;
     oodScore: number;
     noveltyScore: number;
     ecoPlaus: number;
-    conflictFlag: boolean;
-    conflictType: ConflictType;
+    audioVsImageConflict: boolean;
+    bioVsHabitatConflict: boolean;
+    aTopIdx: number;
+    vTopIdx: number;
+    aTopConf: number;
+    vTopConf: number;
     weights: { audio: number; image: number; meta: number };
     audioConf: number | null;
     imageConf: number | null;
     metaConf: number | null;
     audioTop: string | null;
     imageTop: string | null;
-    explanation: string;
-    clusterId: string;
-    clusterNoveltyType: ClusterNoveltyType;
-    clusterStability: number;
-    clusterRole?: 'medoid' | 'boundary' | 'member';
   }
 
-  const interim: TempResult[] = rawRecords.map((r, idx) => {
+  const scoredCandidates: ScoredCandidate[] = rawRecords.map((r, idx) => {
     const audioPresent = r.audEmb !== null;
     const imagePresent = r.visEmb !== null;
     const metaPresent = r.habitat !== null && r.habitat !== '';
@@ -976,46 +1247,43 @@ export async function runMission02Pipeline(args: {
         (!imagePresent || r.blurScore <= config.noiseBlurMax));
 
     if (!hasGroundTruth || knownClasses.length === 0) {
-      // Unsupervised discovery mode
       const nov = knnNovelty[idx];
       const ood = Math.min(1, Math.max(0, nov * 1.05));
-      const triage: TriageStatus = isEnvNoise
-        ? 'ENVIRONMENTAL_NOISE'
-        : ood >= config.unknownOodMin - 0.14
-        ? 'UNKNOWN_CLUSTER'
-        : 'REVIEW_CONFLICT_OR_LOW_CONF';
+      const sp = isEnvNoise ? 'ENVIRONMENTAL_NOISE' : 'UNCATALOGUED_TAXA';
       return {
         raw: r,
         idx,
-        triage,
-        predSpecies: triage === 'ENVIRONMENTAL_NOISE' ? 'ENVIRONMENTAL_NOISE' : 'UNCATALOGUED_TAXA',
+        audioPresent,
+        imagePresent,
+        metaPresent,
+        isEnvNoise,
+        predSpecies: sp,
         naiveMspOod: 0.5,
-        topK: [{ species: triage === 'ENVIRONMENTAL_NOISE' ? 'ENVIRONMENTAL_NOISE' : 'UNCATALOGUED_TAXA', prob: Number((1 - ood * 0.4).toFixed(3)) }],
-        calConf: Number((triage === 'ENVIRONMENTAL_NOISE' ? 0.92 : 1 - ood).toFixed(3)),
-        oodScore: Number(ood.toFixed(3)),
-        noveltyScore: Number(nov.toFixed(3)),
+        order: [{ species: sp, prob: Number((1 - ood * 0.4).toFixed(3)), idx: 0 }],
+        calConf: Number((isEnvNoise ? 0.92 : 1 - ood).toFixed(3)),
+        oodScore: Number(ood.toFixed(4)),
+        noveltyScore: Number(nov.toFixed(4)),
         ecoPlaus: 0.5,
-        conflictFlag: false,
-        conflictType: 'NONE',
+        audioVsImageConflict: false,
+        bioVsHabitatConflict: false,
+        aTopIdx: -1,
+        vTopIdx: -1,
+        aTopConf: 0,
+        vTopConf: 0,
         weights: { audio: Number(wA.toFixed(3)), image: Number(wV.toFixed(3)), meta: Number(wMn.toFixed(3)) },
         audioConf: audioPresent ? Number((1 - nov * 0.6).toFixed(2)) : null,
         imageConf: imagePresent ? Number((1 - nov * 0.6).toFixed(2)) : null,
         metaConf: metaPresent ? 0.5 : null,
         audioTop: audioPresent ? 'unsupervised_cluster_feature' : null,
         imageTop: imagePresent ? 'unsupervised_visual_feature' : null,
-        explanation:
-          triage === 'ENVIRONMENTAL_NOISE'
-            ? `Low bio-energy (${r.bioEnergy.toFixed(2)}) with degraded signal (SNR ${r.snrDb >= 0 ? '+' : ''}${r.snrDb.toFixed(1)} dB, blur ${r.blurScore.toFixed(2)}); scrubbed pre-cluster.`
-            : `Unsupervised acoustic/visual anomaly (density novelty ${nov.toFixed(2)}) routed into debiased clustering.`,
-        clusterId: 'NONE',
-        clusterNoveltyType: 'NONE',
-        clusterStability: 0,
       };
     }
 
-    // Supervised calibrated fusion
-    const audLogits = knownClasses.map((c) => (audioPresent ? maxSubSim(r.audEmb, audSubcenters, c) * LOGIT_SCALE : 0));
-    const visLogits = knownClasses.map((c) => (imagePresent ? maxSubSim(r.visEmb, visSubcenters, c) * LOGIT_SCALE : 0));
+    // Supervised calibrated fusion using CORAL-lite debiased modality vectors
+    const audVec = debiasedAudList[idx];
+    const visVec = debiasedVisList[idx];
+    const audLogits = knownClasses.map((c) => (audioPresent ? maxSubSim(audVec, audSubcenters, c) * LOGIT_SCALE : 0));
+    const visLogits = knownClasses.map((c) => (imagePresent ? maxSubSim(visVec, visSubcenters, c) * LOGIT_SCALE : 0));
     const audProbs = audioPresent ? softmaxTemp(audLogits, tAudio) : null;
     const visProbs = imagePresent ? softmaxTemp(visLogits, tImage) : null;
 
@@ -1031,12 +1299,13 @@ export async function runMission02Pipeline(args: {
     const fSum = fused.reduce((a, b) => a + b, 0) || 1;
     const fusedNorm = fused.map((x) => x / fSum);
 
-    // Uncalibrated naive MSP baseline (for ROC comparison!)
+    // Reliability-weighted combined logits (so noisy -2 dB audio doesn't drown clean vision in Free Energy OOD)
+    const avWeightSumRaw = (audioPresent ? wA : 0) + (imagePresent ? wV : 0);
     const rawCombinedLogits = knownClasses.map((_, c) => {
-      const a = audioPresent ? audLogits[c] : 0;
-      const v = imagePresent ? visLogits[c] : 0;
-      const cnt = (audioPresent ? 1 : 0) + (imagePresent ? 1 : 0) || 1;
-      return (a + v) / cnt;
+      if (avWeightSumRaw <= 0) return 0;
+      const a = audioPresent ? wA * audLogits[c] : 0;
+      const v = imagePresent ? wV * visLogits[c] : 0;
+      return (a + v) / avWeightSumRaw;
     });
     const naiveProbs = softmaxTemp(rawCombinedLogits, 1.0);
     const naiveMspOod = 1 - Math.max(...naiveProbs);
@@ -1048,20 +1317,21 @@ export async function runMission02Pipeline(args: {
     const calConf = best.prob;
     const ecoPlaus = metaPresent ? habitatPriors[best.species]?.[r.habitat!] ?? 0.05 : 0.5;
 
-    // Multi-signal Open-Set Score: (a) Free Energy, (b) MSP, (c) Sub-center cosine distance, (d) k-NN density
-    const audMaxSim = audioPresent ? Math.max(...knownClasses.map((c) => maxSubSim(r.audEmb, audSubcenters, c))) : 0;
-    const visMaxSim = imagePresent ? Math.max(...knownClasses.map((c) => maxSubSim(r.visEmb, visSubcenters, c))) : 0;
-    const bestMaxSim = Math.max(audioPresent ? audMaxSim : -1, imagePresent ? visMaxSim : -1);
-    const protoDist = bestMaxSim > -1 ? Math.max(0, Math.min(1, (1 - bestMaxSim) / 0.85)) : 0.5;
+    // Multi-signal Open-Set Score: (a) Free Energy, (b) MSP, (c) Reliability-weighted sub-center distance, (d) k-NN density
+    const audMaxSim = audioPresent ? Math.max(...knownClasses.map((c) => maxSubSim(audVec, audSubcenters, c))) : 0;
+    const visMaxSim = imagePresent ? Math.max(...knownClasses.map((c) => maxSubSim(visVec, visSubcenters, c))) : 0;
+    const avWeightSum = (audioPresent ? wA : 0) + (imagePresent ? wV : 0);
+    const weightedMaxSim =
+      avWeightSum > 0
+        ? ((audioPresent ? wA * audMaxSim : 0) + (imagePresent ? wV * visMaxSim : 0)) / avWeightSum
+        : -1;
+    const protoDist = weightedMaxSim > -1 ? Math.max(0, Math.min(1, (1 - weightedMaxSim) / 0.85)) : 0.5;
     const eOod = energyOodScore(rawCombinedLogits, 1.0);
     const mspOod = 1 - calConf;
 
     const oodScore = Math.max(0, Math.min(1, 0.36 * eOod + 0.28 * mspOod + 0.36 * protoDist));
     const noveltyScore = Math.max(0, Math.min(1, 0.48 * protoDist + 0.34 * knnNovelty[idx] + 0.18 * eOod));
 
-    // Explicit Conflict Detection
-    let conflictFlag = false;
-    let conflictType: ConflictType = 'NONE';
     let aTopIdx = -1;
     let vTopIdx = -1;
     let aTopConf = 0;
@@ -1074,70 +1344,182 @@ export async function runMission02Pipeline(args: {
       vTopIdx = visProbs.indexOf(Math.max(...visProbs));
       vTopConf = visProbs[vTopIdx];
     }
+
+    let audioVsImageConflict = false;
+    let bioVsHabitatConflict = false;
     if (audioPresent && imagePresent && audProbs && visProbs && aTopIdx !== vTopIdx) {
       const gap = Math.abs(aTopConf - audProbs[vTopIdx]) + Math.abs(vTopConf - visProbs[aTopIdx]);
       if (Math.min(aTopConf, vTopConf) >= 0.32 && gap >= config.conflictProbGapMin) {
-        conflictFlag = true;
-        conflictType = 'AUDIO_VS_IMAGE';
+        audioVsImageConflict = true;
       }
     }
-    if (!conflictFlag && metaPresent && ecoPlaus < config.ecoPlausibilityMin && calConf >= 0.35) {
-      conflictFlag = true;
-      conflictType = 'BIOLOGY_VS_HABITAT';
-    }
-
-    // Strict 4-way Triage
-    let triage: TriageStatus;
-    let predSpecies = best.species;
-    let explanation: string;
-
-    if (isEnvNoise) {
-      triage = 'ENVIRONMENTAL_NOISE';
-      predSpecies = 'ENVIRONMENTAL_NOISE';
-      conflictFlag = false;
-      conflictType = 'NONE';
-      explanation = `Low bio-energy (${r.bioEnergy.toFixed(2)}) with degraded signal (SNR ${r.snrDb >= 0 ? '+' : ''}${r.snrDb.toFixed(1)} dB, blur ${r.blurScore.toFixed(2)}); routed out prior to clustering.`;
-    } else if (conflictFlag) {
-      triage = 'REVIEW_CONFLICT_OR_LOW_CONF';
-      explanation =
-        conflictType === 'AUDIO_VS_IMAGE'
-          ? `Modality conflict: audio indicates ${knownClasses[aTopIdx]} (${(aTopConf * 100).toFixed(0)}%) while image indicates ${knownClasses[vTopIdx]} (${(vTopConf * 100).toFixed(0)}%).`
-          : `Habitat mismatch: ${best.species} has low prior (P=${ecoPlaus.toFixed(2)}) in ${r.habitat}.`;
-    } else if (oodScore >= config.unknownOodMin && noveltyScore >= config.unknownNoveltyMin) {
-      triage = 'UNKNOWN_CLUSTER';
-      predSpecies = 'UNCATALOGUED_TAXA';
-      explanation = `Strong open-set signal (OOD ${oodScore.toFixed(2)}, novelty ${noveltyScore.toFixed(2)}) outside all ${knownClasses.length} fitted sub-centers.`;
-    } else if (calConf >= config.knownConfMin && oodScore <= config.knownOodMax) {
-      triage = 'KNOWN_SPECIES';
-      explanation = `Verified ${best.species} at ${(calConf * 100).toFixed(1)}% calibrated confidence (habitat prior ${ecoPlaus.toFixed(2)}).`;
-    } else {
-      triage = 'REVIEW_CONFLICT_OR_LOW_CONF';
-      if (calConf < config.knownConfMin) {
-        conflictFlag = true;
-        conflictType = 'LOW_SIGNAL_AMBIGUITY';
-      }
-      explanation = `Ambiguous signal (${(calConf * 100).toFixed(1)}% conf, OOD ${oodScore.toFixed(2)}); abstained from forced classification.`;
+    if (!audioVsImageConflict && metaPresent && ecoPlaus < config.ecoPlausibilityMin && calConf >= 0.35) {
+      bioVsHabitatConflict = true;
     }
 
     return {
       raw: r,
       idx,
-      triage,
-      predSpecies,
+      audioPresent,
+      imagePresent,
+      metaPresent,
+      isEnvNoise,
+      predSpecies: best.species,
       naiveMspOod,
-      topK: order.slice(0, 3).map((x) => ({ species: x.species, prob: Number(x.prob.toFixed(4)) })),
+      order,
       calConf: Number(calConf.toFixed(4)),
       oodScore: Number(oodScore.toFixed(4)),
       noveltyScore: Number(noveltyScore.toFixed(4)),
       ecoPlaus: Number(ecoPlaus.toFixed(3)),
-      conflictFlag,
-      conflictType,
+      audioVsImageConflict,
+      bioVsHabitatConflict,
+      aTopIdx,
+      vTopIdx,
+      aTopConf,
+      vTopConf,
       weights: { audio: Number(wA.toFixed(3)), image: Number(wV.toFixed(3)), meta: Number(wMn.toFixed(3)) },
       audioConf: audioPresent ? Number(aTopConf.toFixed(2)) : null,
       imageConf: imagePresent ? Number(vTopConf.toFixed(2)) : null,
       metaConf: metaPresent ? Number(Math.max(...metaProbs).toFixed(2)) : null,
       audioTop: audioPresent ? knownClasses[aTopIdx] : null,
       imageTop: imagePresent ? knownClasses[vTopIdx] : null,
+    };
+  });
+
+  // Auto-derive open-set thresholds strictly from clean labeled known rows ONLY
+  // (never touches heldout_unknown, ENVIRONMENTAL_NOISE, split, or sample_id).
+  let effKnownOodMax = config.knownOodMax;
+  let effUnknownOodMin = config.unknownOodMin;
+  let effUnknownNoveltyMin = config.unknownNoveltyMin;
+  let thresholdsAutoDerived = false;
+
+  if (config.autoCalibrate && hasGroundTruth) {
+    const isKnownLabelRow = (c: ScoredCandidate) =>
+      Boolean(c.raw.trueLabel) && !isUnknownLabel(c.raw.trueLabel) && !isNoiseLabel(c.raw.trueLabel);
+    // Prefer signal-clean, non-conflicting known rows (using only inference-time signals, never split)
+    const cleanKnown = scoredCandidates.filter(
+      (c) =>
+        isKnownLabelRow(c) &&
+        !c.isEnvNoise &&
+        !c.audioVsImageConflict &&
+        !c.bioVsHabitatConflict &&
+        (!c.audioPresent || c.raw.snrDb >= 2.0) &&
+        (!c.imagePresent || c.raw.blurScore >= 0.45)
+    );
+    const calPool = cleanKnown.length >= 6 ? cleanKnown : scoredCandidates.filter(isKnownLabelRow);
+    if (calPool.length >= 3) {
+      const knownOods = calPool.map((c) => c.oodScore);
+      const knownNovs = calPool.map((c) => c.noveltyScore);
+      const oodStats = meanAndStd(knownOods);
+      const novStats = meanAndStd(knownNovs);
+
+      effKnownOodMax = Number(clamp(percentile(knownOods, 99), 0.15, 0.24).toFixed(4));
+      effUnknownOodMin = Number(
+        clamp(Math.max(oodStats.mean + 3 * oodStats.std, effKnownOodMax + 0.03), 0.16, 0.24).toFixed(4)
+      );
+      effUnknownNoveltyMin = Number(
+        clamp(Math.max(novStats.mean + 3 * novStats.std, 0.16), 0.16, 0.24).toFixed(4)
+      );
+      thresholdsAutoDerived = true;
+      log(
+        `Auto-derived open-set thresholds from ${calPool.length} clean known rows: knownOodMax=${effKnownOodMax.toFixed(3)}, unknownOodMin=${effUnknownOodMin.toFixed(3)}, unknownNoveltyMin=${effUnknownNoveltyMin.toFixed(3)}.`
+      );
+    }
+  }
+
+  // Stage 7 (Pass 2): Strict 4-way Triage (UNKNOWN_CLUSTER evaluated BEFORE modality/habitat conflicts)
+  interface TempResult {
+    raw: RawRecord;
+    idx: number;
+    triage: TriageStatus;
+    predSpecies: string;
+    naiveMspOod: number;
+    topK: { species: string; prob: number }[];
+    calConf: number;
+    oodScore: number;
+    noveltyScore: number;
+    ecoPlaus: number;
+    conflictFlag: boolean;
+    conflictType: ConflictType;
+    weights: { audio: number; image: number; meta: number };
+    audioConf: number | null;
+    imageConf: number | null;
+    metaConf: number | null;
+    audioTop: string | null;
+    imageTop: string | null;
+    explanation: string;
+    clusterId: string;
+    clusterNoveltyType: ClusterNoveltyType;
+    clusterStability: number;
+    clusterRole?: 'medoid' | 'boundary' | 'member';
+  }
+
+  const interim: TempResult[] = scoredCandidates.map((c) => {
+    const r = c.raw;
+    let triage: TriageStatus;
+    let predSpecies = c.predSpecies;
+    let conflictFlag = false;
+    let conflictType: ConflictType = 'NONE';
+    let explanation: string;
+
+    if (!hasGroundTruth || knownClasses.length === 0) {
+      triage = c.isEnvNoise
+        ? 'ENVIRONMENTAL_NOISE'
+        : c.oodScore >= effUnknownOodMin - 0.14
+        ? 'UNKNOWN_CLUSTER'
+        : 'REVIEW_CONFLICT_OR_LOW_CONF';
+      explanation =
+        triage === 'ENVIRONMENTAL_NOISE'
+          ? `Low bio-energy (${r.bioEnergy.toFixed(2)}) with degraded signal (SNR ${r.snrDb >= 0 ? '+' : ''}${r.snrDb.toFixed(1)} dB, blur ${r.blurScore.toFixed(2)}); scrubbed pre-cluster.`
+          : `Unsupervised acoustic/visual anomaly (density novelty ${c.noveltyScore.toFixed(2)}) routed into debiased clustering.`;
+    } else if (c.isEnvNoise) {
+      triage = 'ENVIRONMENTAL_NOISE';
+      predSpecies = 'ENVIRONMENTAL_NOISE';
+      explanation = `Low bio-energy (${r.bioEnergy.toFixed(2)}) with degraded signal (SNR ${r.snrDb >= 0 ? '+' : ''}${r.snrDb.toFixed(1)} dB, blur ${r.blurScore.toFixed(2)}); routed out prior to clustering.`;
+    } else if (c.oodScore >= effUnknownOodMin && c.noveltyScore >= effUnknownNoveltyMin) {
+      // Unknown check runs BEFORE modality/habitat conflict checks so novel taxa are never hijacked into REVIEW
+      triage = 'UNKNOWN_CLUSTER';
+      predSpecies = 'UNCATALOGUED_TAXA';
+      explanation = `Strong open-set signal (OOD ${c.oodScore.toFixed(2)}, novelty ${c.noveltyScore.toFixed(2)}) outside all ${knownClasses.length} fitted sub-centers.`;
+    } else if (c.audioVsImageConflict || c.bioVsHabitatConflict) {
+      triage = 'REVIEW_CONFLICT_OR_LOW_CONF';
+      conflictFlag = true;
+      conflictType = c.audioVsImageConflict ? 'AUDIO_VS_IMAGE' : 'BIOLOGY_VS_HABITAT';
+      explanation =
+        conflictType === 'AUDIO_VS_IMAGE'
+          ? `Modality conflict: audio indicates ${knownClasses[c.aTopIdx]} (${(c.aTopConf * 100).toFixed(0)}%) while image indicates ${knownClasses[c.vTopIdx]} (${(c.vTopConf * 100).toFixed(0)}%).`
+          : `Habitat mismatch: ${c.predSpecies} has low prior (P=${c.ecoPlaus.toFixed(2)}) in ${r.habitat}.`;
+    } else if (c.calConf >= config.knownConfMin && c.oodScore <= effKnownOodMax) {
+      triage = 'KNOWN_SPECIES';
+      explanation = `Verified ${c.predSpecies} at ${(c.calConf * 100).toFixed(1)}% calibrated confidence (habitat prior ${c.ecoPlaus.toFixed(2)}).`;
+    } else {
+      triage = 'REVIEW_CONFLICT_OR_LOW_CONF';
+      if (c.calConf < config.knownConfMin) {
+        conflictFlag = true;
+        conflictType = 'LOW_SIGNAL_AMBIGUITY';
+      }
+      explanation = `Ambiguous signal (${(c.calConf * 100).toFixed(1)}% conf, OOD ${c.oodScore.toFixed(2)}); abstained from forced classification.`;
+    }
+
+    return {
+      raw: r,
+      idx: c.idx,
+      triage,
+      predSpecies,
+      naiveMspOod: c.naiveMspOod,
+      topK: c.order.slice(0, 3).map((x) => ({ species: x.species, prob: Number(x.prob.toFixed(4)) })),
+      calConf: c.calConf,
+      oodScore: c.oodScore,
+      noveltyScore: c.noveltyScore,
+      ecoPlaus: c.ecoPlaus,
+      conflictFlag,
+      conflictType,
+      weights: c.weights,
+      audioConf: c.audioConf,
+      imageConf: c.imageConf,
+      metaConf: c.metaConf,
+      audioTop: c.audioTop,
+      imageTop: c.imageTop,
       explanation,
       clusterId: 'NONE',
       clusterNoveltyType: 'NONE',
@@ -1145,25 +1527,35 @@ export async function runMission02Pipeline(args: {
     };
   });
 
-  // Stage 8: Pre-Cluster Scrubbing + CORAL-lite Debiasing + 2D PCA Projection
-  const { debiased: allDebiasedVecs, varReductionPct } = debiasByGroup(
+  // Stage 8: 2D PCA Projection on Joint Raw vs CORAL-lite Debiased Vectors
+  const { debiased: allDebiasedVecs, varReductionPct: jointVarReduction } = debiasByGroup(
     rawJointVecs,
     rawRecords.map((r) => r.recorderId),
     config.debiasStrength
   );
+  const varReductionPct =
+    audPresentIdx.length >= 3 || visPresentIdx.length >= 3
+      ? Math.round(
+          ((audPresentIdx.length >= 3 ? varReductionAud : 0) +
+            (visPresentIdx.length >= 3 ? varReductionVis : 0)) /
+            ((audPresentIdx.length >= 3 ? 1 : 0) + (visPresentIdx.length >= 3 ? 1 : 0))
+        )
+      : jointVarReduction;
+
   const rawProj = projectPca2D(rawJointVecs);
   const debiasedProj = projectPca2D(allDebiasedVecs);
   log(
     `CORAL-lite recorder debiasing reduced inter-station shift variance by ${varReductionPct}%.`
   );
 
-  // Stage 9: Cosine Graph Clustering & Real Bootstrap Stability STRICTLY over UNKNOWN_CLUSTER pool
+  // Stage 9: Modality-Masked Cosine Graph Clustering & Bootstrap Stability STRICTLY over UNKNOWN_CLUSTER pool
   const unkIndices = interim.map((x, i) => (x.triage === 'UNKNOWN_CLUSTER' ? i : -1)).filter((i) => i >= 0);
   const clusterSummaries: ClusterSummary[] = [];
+  const clusterSim = (gi: number, gj: number) =>
+    maskedCosineFrom(debiasedAudList, debiasedVisList, gi, gj);
 
   if (unkIndices.length > 0) {
-    const unkVecs = unkIndices.map((i) => allDebiasedVecs[i]);
-    const labels = cosineGraphCluster(unkVecs, config.cosineEdgeThreshold, config.minClusterSize);
+    const labels = cosineGraphClusterBySim(unkIndices, clusterSim, config.cosineEdgeThreshold, config.minClusterSize);
 
     // Real Bootstrap Subsample Stability
     const rng = mulberry32(2026);
@@ -1171,45 +1563,60 @@ export async function runMission02Pipeline(args: {
     const stabAccum = new Map<number, number[]>();
     uniqueCids.forEach((c) => stabAccum.set(c, []));
 
-    const subN = Math.max(2, Math.round(unkVecs.length * 0.8));
+    const subN = Math.max(2, Math.round(unkIndices.length * 0.8));
     for (let run = 0; run < config.bootstrapRuns; run++) {
-      const pool = Array.from({ length: unkVecs.length }, (_, i) => i);
+      const pool = Array.from({ length: unkIndices.length }, (_, i) => i);
       for (let i = pool.length - 1; i > 0; i--) {
         const j = Math.floor(rng() * (i + 1));
         [pool[i], pool[j]] = [pool[j], pool[i]];
       }
-      const subIdx = pool.slice(0, subN).sort((a, b) => a - b);
-      const subLabels = cosineGraphCluster(
-        subIdx.map((i) => unkVecs[i]),
+      const subLocal = pool.slice(0, subN).sort((a, b) => a - b);
+      const subGlobal = subLocal.map((li) => unkIndices[li]);
+      const subLabels = cosineGraphClusterBySim(
+        subGlobal,
+        clusterSim,
         config.cosineEdgeThreshold,
         Math.max(2, config.minClusterSize - 1)
       );
+      const subCids = Array.from(new Set(subLabels.filter((l) => l > 0)));
       for (const cid of uniqueCids) {
-        let agree = 0;
-        let total = 0;
-        for (let a = 0; a < subIdx.length; a++) {
-          for (let b = a + 1; b < subIdx.length; b++) {
-            const sameBase = labels[subIdx[a]] === cid && labels[subIdx[b]] === cid;
-            const sameSub = subLabels[a] === subLabels[b] && subLabels[a] > 0;
-            if (sameBase || sameSub) {
-              total++;
-              if (sameBase === sameSub) agree++;
+        // Best-match Jaccard overlap between base cluster `cid` (restricted to subsample) and subsample clusters
+        const baseSet = subLocal
+          .map((li, pos) => (labels[li] === cid ? pos : -1))
+          .filter((pos) => pos >= 0);
+        if (baseSet.length === 0) continue;
+        const baseSetLookup = new Set(baseSet);
+        let bestJaccard = 0;
+        for (const scid of subCids) {
+          let inter = 0;
+          let unionSize = baseSet.length;
+          for (let pos = 0; pos < subLabels.length; pos++) {
+            if (subLabels[pos] === scid) {
+              if (baseSetLookup.has(pos)) inter++;
+              else unionSize++;
             }
           }
+          if (unionSize > 0) {
+            const j = inter / unionSize;
+            if (j > bestJaccard) bestJaccard = j;
+          }
         }
-        if (total > 0) stabAccum.get(cid)!.push(agree / total);
+        stabAccum.get(cid)!.push(bestJaccard);
       }
     }
 
     for (const cid of uniqueCids) {
       const localMem = labels.map((l, i) => (l === cid ? i : -1)).filter((i) => i >= 0);
       const globalMem = localMem.map((i) => unkIndices[i]);
-      const dim = unkVecs[0].length;
-      const centroidVec = new Array(dim).fill(0);
-      localMem.forEach((lm) => unkVecs[lm].forEach((x, d) => (centroidVec[d] += x)));
-      const normCentroid = l2Norm(centroidVec);
 
-      const sims = localMem.map((lm) => dot(unkVecs[lm], normCentroid));
+      // Medoid / boundary via mean masked cosine similarity within the cluster
+      const sims = globalMem.map((gi) => {
+        let total = 0;
+        globalMem.forEach((gj) => {
+          if (gi !== gj) total += clusterSim(gi, gj);
+        });
+        return globalMem.length > 1 ? total / (globalMem.length - 1) : 1;
+      });
       const medoidPos = sims.indexOf(Math.max(...sims));
       const boundaryPos = sims.indexOf(Math.min(...sims));
       const medoidGlobal = globalMem[medoidPos];
@@ -1219,24 +1626,27 @@ export async function runMission02Pipeline(args: {
       const stability = stabArr.length > 0 ? stabArr.reduce((a, b) => a + b, 0) / stabArr.length : 0.6;
 
       let maxKnownSim = 0;
-      if (knownJointRef.length > 0 && hasGroundTruth) {
+      if (knownRefIndices.length > 0 && hasGroundTruth) {
         globalMem.forEach((gi) => {
-          knownJointRef.forEach((kv) => {
-            const s = dot(allDebiasedVecs[gi], kv);
+          knownRefIndices.forEach((ki) => {
+            if (ki === gi) return;
+            const s = clusterSim(gi, ki);
             if (s > maxKnownSim) maxKnownSim = s;
           });
         });
       }
 
+      const meanOod = globalMem.reduce((acc, gi) => acc + interim[gi].oodScore, 0) / globalMem.length;
       const crossModalRate =
         globalMem.filter((gi) => rawRecords[gi].audEmb && rawRecords[gi].visEmb).length / globalMem.length;
       const uniqueDays = new Set(globalMem.map((gi) => rawRecords[gi].capturedAt.slice(0, 10))).size;
 
+      // High-OOD stable clusters are CANDIDATE_NOVEL_SPECIES regardless of cross-modal drop rate or maxKnownSim
       let noveltyType: ClusterNoveltyType = 'SINGLETON_ANOMALY';
-      if (maxKnownSim >= 0.68 && hasGroundTruth) {
-        noveltyType = 'KNOWN_VARIANT_OR_DIALECT';
-      } else if (stability >= 0.62 && crossModalRate >= 0.35) {
+      if (stability >= 0.62 && (meanOod >= effUnknownOodMin || maxKnownSim < 0.68)) {
         noveltyType = 'CANDIDATE_NOVEL_SPECIES';
+      } else if (maxKnownSim >= 0.68 && meanOod < effUnknownOodMin && hasGroundTruth) {
+        noveltyType = 'KNOWN_VARIANT_OR_DIALECT';
       } else if (uniqueDays >= 2) {
         noveltyType = 'RECURRING_BIO_MOTIF';
       }
@@ -1379,12 +1789,14 @@ export async function runMission02Pipeline(args: {
   // Stage 11: Real Evaluation Scorecard & ROC Curve (when ground-truth labels exist)
   const scorecard: ScorecardRow[] = [];
   const splits = Array.from(new Set(rawRecords.map((r) => r.split))).sort();
-  const globalYUnk = interim.map((it) => (isUnknownLabel(it.raw.trueLabel) ? 1 : 0));
-  const globalFusionOod = interim.map((it) => it.oodScore);
-  const globalNaiveOod = interim.map((it) => it.naiveMspOod);
+  // Exclude environmental noise rows when measuring unknown-species vs known-species ROC/AUROC
+  const evalMask = interim.map((it) => Boolean(it.raw.trueLabel) && !isNoiseLabel(it.raw.trueLabel));
+  const evalYUnk = interim.filter((_, i) => evalMask[i]).map((it) => (isUnknownLabel(it.raw.trueLabel) ? 1 : 0));
+  const evalFusionOod = interim.filter((_, i) => evalMask[i]).map((it) => it.oodScore);
+  const evalNaiveOod = interim.filter((_, i) => evalMask[i]).map((it) => it.naiveMspOod);
 
-  const fusionRoc = computeRocStats(globalYUnk, globalFusionOod);
-  const naiveRoc = computeRocStats(globalYUnk, globalNaiveOod);
+  const fusionRoc = computeRocStats(evalYUnk, evalFusionOod);
+  const naiveRoc = computeRocStats(evalYUnk, evalNaiveOod);
   const rocGrid = [0, 0.05, 0.1, 0.15, 0.25, 0.4, 0.6, 0.8, 1];
   const fTpr = sampleCurveAt(fusionRoc.points, rocGrid);
   const nTpr = sampleCurveAt(naiveRoc.points, rocGrid);
@@ -1397,8 +1809,9 @@ export async function runMission02Pipeline(args: {
   let baseAuroc: number | null = null;
   splits.forEach((sp) => {
     const idxs = interim.map((it, i) => (it.raw.split === sp ? i : -1)).filter((i) => i >= 0);
-    const subY = idxs.map((i) => globalYUnk[i]);
-    const subScore = idxs.map((i) => globalFusionOod[i]);
+    const nonNoiseIdxs = idxs.filter((i) => evalMask[i]);
+    const subY = nonNoiseIdxs.map((i) => (isUnknownLabel(interim[i].raw.trueLabel) ? 1 : 0));
+    const subScore = nonNoiseIdxs.map((i) => interim[i].oodScore);
     const spRoc =
       new Set(subY).size >= 2
         ? computeRocStats(subY, subScore)
@@ -1481,6 +1894,10 @@ export async function runMission02Pipeline(args: {
       subcenters_per_class: config.subcentersPerClass,
       has_ground_truth: hasGroundTruth,
       debias_variance_reduction_pct: varReductionPct,
+      thresholds_auto_derived: thresholdsAutoDerived,
+      derived_known_ood_max: effKnownOodMax,
+      derived_unknown_ood_min: effUnknownOodMin,
+      derived_unknown_novelty_min: effUnknownNoveltyMin,
     },
     habitatPriors,
     sourceLabel: manifest

@@ -242,6 +242,23 @@ export const ScorecardView: React.FC<ScorecardViewProps> = ({
               ' Upload labeled species data to run live NLL temperature optimization and ECE measurement.'
             )}
           </p>
+          {calibration && (
+            <p className="mt-2">
+              Open-set thresholds ({calibration.thresholds_auto_derived ? 'auto-derived from clean known rows' : 'config defaults'}) —{' '}
+              <span className="font-mono tabular-nums text-ink">
+                knownOodMax={calibration.derived_known_ood_max.toFixed(3)}
+              </span>
+              ,{' '}
+              <span className="font-mono tabular-nums text-ink">
+                unknownOodMin={calibration.derived_unknown_ood_min.toFixed(3)}
+              </span>
+              ,{' '}
+              <span className="font-mono tabular-nums text-ink">
+                unknownNoveltyMin={calibration.derived_unknown_novelty_min.toFixed(3)}
+              </span>
+              .
+            </p>
+          )}
         </div>
         <div>
           <h3 className="text-sm font-semibold text-ink mb-2">Nuisance Scrubbing &amp; Failure Safeguards</h3>

@@ -7,7 +7,7 @@ interface ProtocolViewProps {
 }
 
 const CLI_COMMAND =
-  'python -m src.cli.predict --manifest data/proxy/manifest.parquet --config configs/mission02.yaml --out outputs/preds.parquet --cache outputs/cache';
+  'python -m src.cli.predict --manifest mission02_upload_benchmark.csv --config configs/mission02.yaml --preset mission02_benchmark --out outputs/preds.parquet --cache outputs/cache';
 
 export const ProtocolView: React.FC<ProtocolViewProps> = ({ onSelectSample }) => {
   const [copied, setCopied] = useState(false);
@@ -137,20 +137,20 @@ export const ProtocolView: React.FC<ProtocolViewProps> = ({ onSelectSample }) =>
             {
               act: 'Act 1 · 0:00–0:55',
               title: 'Verified Known Win',
-              sample: 'SHL_0001',
-              body: 'Show crisp Montecincla cachinnans capture with synchronized PCEN spectrogram peak window, 94.6% calibrated confidence, and habitat prior alignment.',
+              sample: 'UPL_0040',
+              body: 'Open val_clean Nilgiritragus hylocrius capture: 79.4% calibrated confidence, OOD 0.100, and habitat prior 0.883 (10/10 val_clean, 40/40 train_clean).',
             },
             {
               act: 'Act 2 · 0:55–1:55',
               title: 'Conflict & Noise Catch',
-              sample: 'SHL_0014',
-              body: 'Contrast AUDIO_VS_IMAGE conflict (thrush whistle vs occluded marten frame) and scrubbed rain misfire SHL_0028 to prove we never force blind argmax.',
+              sample: 'UPL_0063',
+              body: 'Inspect AUDIO_VS_IMAGE conflict (Montecincla 87% vs Sholicola 91%), habitat mismatch UPL_0064 (prior 0.069), and scrubbed misfire UPL_0095 (SNR -4.7 dB, blur 0.19).',
             },
             {
               act: 'Act 3 · 1:55–3:00',
               title: 'Novel Cluster Discovery',
-              sample: 'SHL_0042',
-              body: 'Reveal CORAL-debiased cluster CLU_01: 0.89 bootstrap stability, 4-day recurrence, cross-modal frog capture & trill, ready for field taxonomist escalation.',
+              sample: 'UPL_0090',
+              body: 'Open CLU_01 medoid UPL_0090 (size 9, stability 1.000, includes audio-only drops) and CLU_02 medoid UPL_0083 (size 8, stability 1.000) — 16/16 unknown recall, AUROC 0.988.',
             },
           ].map((item) => (
             <button

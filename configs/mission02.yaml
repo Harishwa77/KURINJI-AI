@@ -221,3 +221,47 @@ priority_weights:
   eco_surprise: 0.18
   conflict: 0.12
   quality: 0.08
+
+# Selectable preset for the built-in 16-D upload benchmark (--preset mission02_benchmark)
+presets:
+  mission02_benchmark:
+    schema:
+      audio_col: "audio_emb"
+      image_col: "vision_emb"
+      snr_col: "snr_db"
+      blur_col: "blur_score"
+      bio_energy_col: "bio_energy"
+    taxonomy:
+      known_classes:
+        - "Montecincla cachinnans"
+        - "Myophonus horsfieldii"
+        - "Sholicola major"
+        - "Nilgiritragus hylocrius"
+        - "Raorchestes signatus"
+    features:
+      audio:
+        embedding_dim: 16
+      vision:
+        embedding_dim: 16
+    calibration:
+      auto_calibrate: true
+      temperature_min: 0.65
+      temperature_max: 3.60
+      logit_scale: 8.5
+      subcenters_per_class: 3
+      auto_derive_thresholds: true
+    triage:
+      known_conf_min: 0.65
+      known_ood_max: 0.48
+      unknown_ood_min: 0.54
+      unknown_novelty_min: 0.52
+      low_signal_conf_max: 0.65
+    clustering:
+      knn_neighbors: 3
+      min_cluster_size: 3
+      cosine_edge_threshold: 0.56
+      bootstrap_runs: 20
+      motif_min_recurrence_days: 2
+      novel_min_stability: 0.62
+      novel_min_cross_modal_rate: 0.0
+

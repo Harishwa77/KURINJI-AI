@@ -152,6 +152,10 @@ export interface CalibrationSummary {
   subcenters_per_class: number;
   has_ground_truth: boolean;
   debias_variance_reduction_pct: number;
+  thresholds_auto_derived: boolean;
+  derived_known_ood_max: number;
+  derived_unknown_ood_min: number;
+  derived_unknown_novelty_min: number;
 }
 
 export interface RunAuditSummary {

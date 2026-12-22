@@ -1,0 +1,176 @@
+# Mission 02 — Beyond the Canopy (Benchmark Preset: mission02_upload_benchmark.csv)
+# Directly usable via:
+#   python -m src.cli.predict --manifest mission02_upload_benchmark.csv \
+#     --config configs/mission02_benchmark.yaml --out outputs/preds.parquet --cache outputs/cache
+
+project:
+  name: "beyond-the-canopy"
+  edition: "Ooty Hacks 2026 - Mission 02 (Benchmark Preset)"
+  seed: 2026
+  replay_mode: false
+
+paths:
+  manifest: "mission02_upload_benchmark.csv"
+  known_reference_bank: "artifacts/benchmark_subcenter_bank.npz"
+  env_debias_stats: "artifacts/benchmark_coral_whitening.npz"
+  outputs_dir: "outputs"
+  cache_dir: "outputs/cache"
+
+schema:
+  id_col: "sample_id"
+  split_col: "split"
+  audio_col: "audio_emb"
+  image_col: "vision_emb"
+  label_col: "species_label"
+  group_col: "recorder_id"
+  timestamp_col: "captured_at"
+  lat_col: "lat"
+  lon_col: "lon"
+  habitat_col: "habitat"
+  season_col: "season"
+  elevation_col: "elevation_m"
+  snr_col: "snr_db"
+  blur_col: "blur_score"
+  bio_energy_col: "bio_energy"
+
+output_columns:
+  - sample_id
+  - split
+  - audio_present
+  - image_present
+  - meta_present
+  - triage_status
+  - predicted_species
+  - top_k_json
+  - cal_confidence
+  - ood_score
+  - novelty_score
+  - snr_db
+  - blur_score
+  - eco_plausibility
+  - conflict_flag
+  - conflict_type
+  - cluster_id
+  - cluster_novelty_type
+  - cluster_stability
+  - priority_score
+  - explanation_1line
+  - evidence_json
+
+taxonomy:
+  known_classes:
+    - "Montecincla cachinnans"
+    - "Myophonus horsfieldii"
+    - "Sholicola major"
+    - "Nilgiritragus hylocrius"
+    - "Raorchestes signatus"
+  habitats:
+    - "shola_forest"
+    - "montane_grassland"
+    - "riparian_stream"
+    - "bamboo_thicket"
+    - "tea_edge_buffer"
+  seasons:
+    - "monsoon"
+    - "post_monsoon"
+    - "winter_mist"
+    - "dry_summer"
+  habitat_priors:
+    "Montecincla cachinnans":
+      shola_forest: 0.72
+      montane_grassland: 0.08
+      riparian_stream: 0.12
+      bamboo_thicket: 0.05
+      tea_edge_buffer: 0.03
+    "Myophonus horsfieldii":
+      shola_forest: 0.24
+      montane_grassland: 0.02
+      riparian_stream: 0.66
+      bamboo_thicket: 0.05
+      tea_edge_buffer: 0.03
+    "Sholicola major":
+      shola_forest: 0.78
+      montane_grassland: 0.03
+      riparian_stream: 0.13
+      bamboo_thicket: 0.05
+      tea_edge_buffer: 0.01
+    "Nilgiritragus hylocrius":
+      shola_forest: 0.09
+      montane_grassland: 0.84
+      riparian_stream: 0.02
+      bamboo_thicket: 0.01
+      tea_edge_buffer: 0.04
+    "Raorchestes signatus":
+      shola_forest: 0.62
+      montane_grassland: 0.05
+      riparian_stream: 0.28
+      bamboo_thicket: 0.04
+      tea_edge_buffer: 0.01
+
+features:
+  audio:
+    embedding_dim: 16
+  vision:
+    embedding_dim: 16
+  ecology:
+    fourier_freqs: [1, 2, 4, 8]
+    lat_center: 11.4102
+    lon_center: 76.6950
+    lat_scale: 0.5
+    lon_scale: 0.5
+    embedding_dim: 32
+
+calibration:
+  auto_calibrate: true
+  temperature_min: 0.65
+  temperature_max: 3.60
+  temperature_audio: 1.00
+  temperature_image: 1.00
+  temperature_meta: 1.85
+  logit_scale: 8.5
+  subcenters_per_class: 3
+  energy_temp: 1.0
+  auto_derive_thresholds: true
+
+fusion:
+  base_weight_audio: 0.48
+  base_weight_image: 0.37
+  base_weight_meta: 0.15
+  snr_floor_db: -5.0
+  snr_ceil_db: 12.0
+  blur_floor: 0.15
+  blur_ceil: 0.85
+
+triage:
+  noise_snr_max_db: -2.0
+  noise_blur_max: 0.22
+  noise_bio_energy_max: 0.36
+  known_conf_min: 0.65
+  # Fallbacks when no labeled known rows exist (auto-derived otherwise)
+  known_ood_max: 0.48
+  unknown_ood_min: 0.54
+  unknown_novelty_min: 0.52
+  conflict_prob_gap_min: 0.32
+  conflict_min_single_conf: 0.50
+  eco_plausibility_min: 0.18
+  low_signal_conf_max: 0.65
+  top_k: 3
+
+clustering:
+  debias_strength: 0.82
+  knn_neighbors: 3
+  min_cluster_size: 3
+  cosine_edge_threshold: 0.56
+  bootstrap_runs: 20
+  bootstrap_frac: 0.80
+  variant_known_sim_min: 0.68
+  motif_min_recurrence_days: 2
+  novel_min_stability: 0.62
+  novel_min_cross_modal_rate: 0.0
+
+priority_weights:
+  novelty: 0.40
+  stability: 0.22
+  eco_surprise: 0.18
+  conflict: 0.12
+  quality: 0.08
