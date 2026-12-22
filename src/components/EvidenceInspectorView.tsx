@@ -2,14 +2,16 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Eye, EyeOff, Pause, Play, Volume2 } from 'lucide-react';
 import { HABITAT_PRIOR_TABLE } from '../lib/missionData';
 import { playBioacousticSample } from '../lib/audioSynth';
-import { PredictionRow, TriageStatus } from '../types/mission02';
+import { CalibrationSummary, PredictionRow, TriageStatus } from '../types/mission02';
 import { SpectrogramCanvas } from './SpectrogramCanvas';
 
 interface EvidenceInspectorViewProps {
-  sample: PredictionRow;
+  sample: PredictionRow | null;
   allRows: PredictionRow[];
   habitatPriorsMap?: Record<string, Record<string, number>>;
+  calibration?: CalibrationSummary | null;
   onSelectSample: (id: string) => void;
+  onOpenUpload: () => void;
 }
 
 const TRIAGE_STYLE: Record<TriageStatus, { label: string; glyph: string; tone: string; bg: string }> = {
@@ -43,7 +45,9 @@ export const EvidenceInspectorView: React.FC<EvidenceInspectorViewProps> = ({
   sample,
   allRows,
   habitatPriorsMap,
+  calibration,
   onSelectSample,
+  onOpenUpload,
 }) => {
   const [pcenEnabled, setPcenEnabled] = useState(true);
   const [showOcclusion, setShowOcclusion] = useState(true);
@@ -52,7 +56,8 @@ export const EvidenceInspectorView: React.FC<EvidenceInspectorViewProps> = ({
   const [playheadSec, setPlayheadSec] = useState<number | null>(null);
   const stopAudioRef = useRef<(() => void) | null>(null);
 
-  const idx = allRows.findIndex((r) => r.sample_id === sample.sample_id);
+  const sampleId = sample?.sample_id ?? '';
+  const idx = sample ? allRows.findIndex((r) => r.sample_id === sample.sample_id) : -1;
   const prevRow = idx > 0 ? allRows[idx - 1] : null;
   const nextRow = idx >= 0 && idx < allRows.length - 1 ? allRows[idx + 1] : null;
 
@@ -65,7 +70,27 @@ export const EvidenceInspectorView: React.FC<EvidenceInspectorViewProps> = ({
     return () => {
       stopAudioRef.current?.();
     };
-  }, [sample.sample_id]);
+  }, [sampleId]);
+
+  if (!sample) {
+    return (
+      <div className="bg-surface border border-line rounded-md p-12 text-center space-y-4">
+        <p className="text-xs font-mono text-ink-muted">No Observation Selected</p>
+        <h1 className="text-2xl font-semibold tracking-tight text-ink">
+          Upload data to inspect multimodal evidence
+        </h1>
+        <p className="text-sm text-ink-secondary max-w-lg mx-auto leading-relaxed">
+          Spectrograms, camera-trap frames, occlusion boxes, modality weights, and habitat prior audits populate live once you run your dataset.
+        </p>
+        <button
+          onClick={onOpenUpload}
+          className="px-4 py-2 text-xs font-semibold text-white bg-accent hover:bg-accent-hover rounded-md transition-colors"
+        >
+          Go to Upload &amp; Run
+        </button>
+      </div>
+    );
+  }
 
   const toggleAudio = () => {
     if (playing) {
@@ -191,6 +216,9 @@ export const EvidenceInspectorView: React.FC<EvidenceInspectorViewProps> = ({
                 SNR {sample.snr_db >= 0 ? '+' : ''}
                 {sample.snr_db.toFixed(1)} dB · Peak window {ev.peak_window_sec[0].toFixed(2)}–{ev.peak_window_sec[1].toFixed(2)} s ·{' '}
                 {ev.audio_profile.base_freq_hz}–{ev.audio_profile.peak_freq_hz} Hz
+                {ev.overlap_present ? (
+                  <span className="text-amber font-semibold"> · Overlap detected</span>
+                ) : null}
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -343,6 +371,16 @@ export const EvidenceInspectorView: React.FC<EvidenceInspectorViewProps> = ({
                   </span>
                 </div>
               </>
+            ) : sample.image_present ? (
+              <div className="w-full h-full flex flex-col items-center justify-center px-6 text-center">
+                <p className="text-xs font-mono text-slate-blue mb-1">VISUAL EMBEDDING ACTIVE</p>
+                <p className="text-sm font-semibold text-ink">Manifest Vision Feature Vector</p>
+                <p className="text-xs text-ink-muted mt-1.5 max-w-xs leading-relaxed">
+                  Sharpness {sample.blur_score.toFixed(2)}
+                  {ev.image_top_species ? ` · Top visual match: ${ev.image_top_species}` : ''}
+                  {ev.image_conf !== null ? ` (${(ev.image_conf * 100).toFixed(0)}%)` : ''}. Pair a matching <span className="font-mono">.jpg/.png</span> file by stem on Upload to render the raw frame.
+                </p>
+              </div>
             ) : (
               <div className="w-full h-full flex flex-col items-center justify-center px-6 text-center">
                 <p className="text-sm font-semibold text-ink">Audio-Only Observation</p>
@@ -362,13 +400,25 @@ export const EvidenceInspectorView: React.FC<EvidenceInspectorViewProps> = ({
             </div>
             <div>
               <span className="text-ink-muted block text-[11px]">OOD Score</span>
-              <span className={`font-semibold text-sm ${sample.ood_score >= 0.56 ? 'text-crimson' : 'text-ink'}`}>
+              <span
+                className={`font-semibold text-sm ${
+                  sample.ood_score >= (calibration?.derived_unknown_ood_min ?? 0.18)
+                    ? 'text-crimson'
+                    : 'text-ink'
+                }`}
+              >
                 {sample.ood_score.toFixed(3)}
               </span>
             </div>
             <div>
               <span className="text-ink-muted block text-[11px]">Novelty Score</span>
-              <span className={`font-semibold text-sm ${sample.novelty_score >= 0.54 ? 'text-crimson' : 'text-ink'}`}>
+              <span
+                className={`font-semibold text-sm ${
+                  sample.novelty_score >= (calibration?.derived_unknown_novelty_min ?? 0.16)
+                    ? 'text-crimson'
+                    : 'text-ink'
+                }`}
+              >
                 {sample.novelty_score.toFixed(3)}
               </span>
             </div>

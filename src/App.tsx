@@ -10,19 +10,12 @@ import { ScorecardView } from './components/ScorecardView';
 import { UploadRunView } from './components/UploadRunView';
 import { exportPredictionsCsv } from './lib/csvExport';
 import {
-  BENCHMARK_CALIBRATION,
-  BENCHMARK_SOURCE_LABEL,
-  buildMissionPredictions,
-  CLUSTER_SUMMARIES,
-  HABITAT_PRIOR_TABLE,
-  ROC_CURVE_POINTS,
-  STRESS_SCORECARD,
-} from './lib/missionData';
-import {
+  ClusterSummary,
   NavTab,
   PipelineRunResult,
   PredictionRow,
   ReplayMode,
+  RocPoint,
   ScorecardRow,
 } from './types/mission02';
 
@@ -34,39 +27,36 @@ const NAV_ITEMS: { id: NavTab; label: string }[] = [
   { id: 'scorecard', label: 'Scorecard' },
 ];
 
-const DEMO_SCORECARD: ScorecardRow[] = STRESS_SCORECARD.map((r) => ({ ...r }));
+const EMPTY_CLUSTERS: ClusterSummary[] = [];
+const EMPTY_SCORECARD: ScorecardRow[] = [];
+const EMPTY_ROC: RocPoint[] = [];
+const EMPTY_PRIORS: Record<string, Record<string, number>> = {};
 
 export default function App() {
-  const demoRows = useMemo(() => buildMissionPredictions(), []);
-  const [activeTab, setActiveTab] = useState<NavTab>('queue');
+  const [activeTab, setActiveTab] = useState<NavTab>('upload');
   const [replayMode, setReplayMode] = useState<ReplayMode>('snapshot');
-  const [selectedSampleId, setSelectedSampleId] = useState<string>(
-    CLUSTER_SUMMARIES[0]?.medoid_sample_id ?? demoRows[0]?.sample_id ?? 'UPL_0083'
-  );
+  const [selectedSampleId, setSelectedSampleId] = useState<string>('');
   const [uploadedResult, setUploadedResult] = useState<PipelineRunResult | null>(null);
 
-  const baseRows = uploadedResult ? uploadedResult.rows : demoRows;
-  const activeClusters = uploadedResult ? uploadedResult.clusters : CLUSTER_SUMMARIES;
-  const activeScorecard = uploadedResult ? uploadedResult.scorecard : DEMO_SCORECARD;
-  const activeRocPoints = uploadedResult ? uploadedResult.rocPoints : ROC_CURVE_POINTS;
-  const activeHabitatPriors = uploadedResult
-    ? uploadedResult.habitatPriors
-    : HABITAT_PRIOR_TABLE;
-  const sourceLabel = uploadedResult
-    ? uploadedResult.sourceLabel
-    : BENCHMARK_SOURCE_LABEL;
+  const baseRows = uploadedResult ? uploadedResult.rows : [];
+  const activeClusters = uploadedResult ? uploadedResult.clusters : EMPTY_CLUSTERS;
+  const activeScorecard = uploadedResult ? uploadedResult.scorecard : EMPTY_SCORECARD;
+  const activeRocPoints = uploadedResult ? uploadedResult.rocPoints : EMPTY_ROC;
+  const activeHabitatPriors = uploadedResult ? uploadedResult.habitatPriors : EMPTY_PRIORS;
+  const activeCalibration = uploadedResult?.calibration ?? null;
+  const sourceLabel = uploadedResult ? uploadedResult.sourceLabel : 'No Dataset Loaded';
   const isRealUpload = Boolean(uploadedResult?.isRealUpload);
 
-  // Apply deterministic dataset replay transforms for instant stress testing
+  // Apply deterministic stress transforms strictly over real uploaded rows
   const activeRows: PredictionRow[] = useMemo(() => {
-    if (replayMode === 'snapshot') return baseRows;
+    if (baseRows.length === 0 || replayMode === 'snapshot') return baseRows;
     if (replayMode === 'stress_minus5db') {
       return baseRows
         .map((r) => {
           const newSnr = Math.max(-5.5, Number((r.snr_db - 4.8).toFixed(1)));
           const downgradedConf = Math.max(0.18, Number((r.cal_confidence * 0.88).toFixed(3)));
           const flippedToReview =
-            r.triage_status === 'KNOWN_SPECIES' && downgradedConf < 0.68;
+            r.triage_status === 'KNOWN_SPECIES' && downgradedConf < 0.65;
           return {
             ...r,
             snr_db: newSnr,
@@ -104,22 +94,13 @@ export default function App() {
     });
   }, [baseRows, replayMode]);
 
-  const selectedSample =
-    activeRows.find((r) => r.sample_id === selectedSampleId) ?? activeRows[0];
+  const selectedSample: PredictionRow | null =
+    activeRows.find((r) => r.sample_id === selectedSampleId) ?? activeRows[0] ?? null;
 
   const handleSelectSample = (sampleId: string) => {
     setSelectedSampleId(sampleId);
     setActiveTab('inspector');
     window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
-
-  const handleJumpToDemo = (
-    story: 'known_win' | 'conflict_catch' | 'novel_cluster' | 'noise_scrub'
-  ) => {
-    const target = activeRows.find((r) => r.evidence.demo_story === story);
-    if (target) {
-      handleSelectSample(target.sample_id);
-    }
   };
 
   const handleRunComplete = (result: PipelineRunResult) => {
@@ -130,10 +111,10 @@ export default function App() {
     }
   };
 
-  const handleResetToDemo = () => {
+  const handleClearRun = () => {
     setUploadedResult(null);
     setReplayMode('snapshot');
-    setSelectedSampleId(CLUSTER_SUMMARIES[0]?.medoid_sample_id ?? demoRows[0]?.sample_id ?? 'UPL_0083');
+    setSelectedSampleId('');
   };
 
   return (
@@ -142,7 +123,7 @@ export default function App() {
       <header className="sticky top-0 z-30 bg-surface/95 backdrop-blur border-b border-line">
         <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-8">
           <button
-            onClick={() => setActiveTab('queue')}
+            onClick={() => setActiveTab(isRealUpload ? 'queue' : 'upload')}
             className="text-base sm:text-lg font-semibold tracking-tight text-ink whitespace-nowrap shrink-0"
           >
             Kurinji AI
@@ -171,10 +152,9 @@ export default function App() {
           </nav>
 
           <button
-            onClick={() =>
-              exportPredictionsCsv(activeRows, `preds_${isRealUpload ? 'uploaded' : replayMode}.csv`)
-            }
-            className="px-3.5 py-2 text-xs font-medium text-white bg-accent hover:bg-accent-hover rounded-md transition-colors whitespace-nowrap shrink-0"
+            onClick={() => exportPredictionsCsv(activeRows, `kurinji_preds_${replayMode}.csv`)}
+            disabled={activeRows.length === 0}
+            className="px-3.5 py-2 text-xs font-medium text-white bg-accent hover:bg-accent-hover disabled:opacity-40 rounded-md transition-colors whitespace-nowrap shrink-0"
           >
             Export CSV
           </button>
@@ -204,7 +184,7 @@ export default function App() {
             isRealUpload={isRealUpload}
             lastResult={uploadedResult}
             onRunComplete={handleRunComplete}
-            onResetToDemo={handleResetToDemo}
+            onClearRun={handleClearRun}
             onNavigateTab={(tab) => setActiveTab(tab)}
             onSelectSample={handleSelectSample}
           />
@@ -218,7 +198,6 @@ export default function App() {
             replayMode={replayMode}
             onReplayModeChange={setReplayMode}
             onSelectSample={handleSelectSample}
-            onJumpToDemo={handleJumpToDemo}
             onOpenUpload={() => setActiveTab('upload')}
           />
         )}
@@ -227,23 +206,29 @@ export default function App() {
             sample={selectedSample}
             allRows={activeRows}
             habitatPriorsMap={activeHabitatPriors}
+            calibration={activeCalibration}
             onSelectSample={handleSelectSample}
+            onOpenUpload={() => setActiveTab('upload')}
           />
         )}
         {activeTab === 'clusters' && (
           <ClusterMapView
             rows={activeRows}
             clusters={activeClusters}
+            calibration={activeCalibration}
             onSelectSample={handleSelectSample}
+            onOpenUpload={() => setActiveTab('upload')}
           />
         )}
         {activeTab === 'scorecard' && (
           <ScorecardView
+            rows={activeRows}
             scorecard={activeScorecard}
             rocPoints={activeRocPoints}
-            calibration={uploadedResult?.calibration ?? BENCHMARK_CALIBRATION}
+            calibration={activeCalibration}
             sourceLabel={sourceLabel}
             isRealUpload={isRealUpload}
+            onOpenUpload={() => setActiveTab('upload')}
           />
         )}
       </main>
@@ -252,9 +237,7 @@ export default function App() {
         <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-ink-muted">
           <span>Kurinji AI · Nilgiri Biodiversity Discovery Observatory</span>
           <span>
-            {isRealUpload
-              ? 'Live Uploaded Dataset Active'
-              : 'Benchmark Replay Snapshot · 102 Unique Records · Upload Real Data Anytime'}
+            {isRealUpload ? 'Live Uploaded Dataset Active' : 'Ready for Data Upload · Local Offline Pipeline'}
           </span>
         </div>
       </footer>

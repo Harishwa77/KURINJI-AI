@@ -1,11 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import { ArrowUpRight } from 'lucide-react';
-import { ClusterSummary, PredictionRow } from '../types/mission02';
+import { CalibrationSummary, ClusterSummary, PredictionRow } from '../types/mission02';
 
 interface ClusterMapViewProps {
   rows: PredictionRow[];
   clusters: ClusterSummary[];
+  calibration?: CalibrationSummary | null;
   onSelectSample: (sampleId: string) => void;
+  onOpenUpload: () => void;
 }
 
 const PALETTE = ['#A82039', '#A65E07', '#28567D', '#6D28D9', '#0F766E', '#B45309'];
@@ -19,7 +21,9 @@ const getClusterColor = (cid: string, clusters: ClusterSummary[]) => {
 export const ClusterMapView: React.FC<ClusterMapViewProps> = ({
   rows,
   clusters,
+  calibration,
   onSelectSample,
+  onOpenUpload,
 }) => {
   const [debiased, setDebiased] = useState(true);
   const [minStability, setMinStability] = useState(0.5);
@@ -74,6 +78,26 @@ export const ClusterMapView: React.FC<ClusterMapViewProps> = ({
   const pad = 42;
   const toX = (v: number) => pad + ((v + 1) / 2) * (width - pad * 2);
   const toY = (v: number) => pad + ((1 - v) / 2) * (height - pad * 2);
+
+  if (rows.length === 0) {
+    return (
+      <div className="bg-surface border border-line rounded-md p-12 text-center space-y-4">
+        <p className="text-xs font-mono text-ink-muted">No Clusters Computed</p>
+        <h1 className="text-2xl font-semibold tracking-tight text-ink">
+          Upload data to map unknown species clusters
+        </h1>
+        <p className="text-sm text-ink-secondary max-w-lg mx-auto leading-relaxed">
+          Residual CORAL-lite debiasing, 2D PCA projections, average-linkage cosine graph clusters, and bootstrap stability scores compute directly from your uploaded data.
+        </p>
+        <button
+          onClick={onOpenUpload}
+          className="px-4 py-2 text-xs font-semibold text-white bg-accent hover:bg-accent-hover rounded-md transition-colors"
+        >
+          Go to Upload &amp; Run
+        </button>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -227,7 +251,7 @@ export const ClusterMapView: React.FC<ClusterMapViewProps> = ({
               })}
 
               <text x={width / 2} y={height - 12} textAnchor="middle" fontSize="11" fill="#66736E" className="font-mono">
-                Projection Axis 1 (visualization only — clustering runs in 128-d hypersphere)
+                PCA Axis 1 (visualization only — clustering runs in L2-normalized multimodal hypersphere)
               </text>
             </svg>
 
@@ -311,15 +335,17 @@ export const ClusterMapView: React.FC<ClusterMapViewProps> = ({
           <div className="pt-4 border-t border-line space-y-2 text-xs text-ink-secondary">
             <div className="flex justify-between">
               <span>Debiasing method</span>
-              <span className="font-mono text-ink">Group-mean CORAL (0.82)</span>
+              <span className="font-mono text-ink">Residual CORAL-lite (0.82)</span>
             </div>
             <div className="flex justify-between">
               <span>Clustering graph</span>
-              <span className="font-mono text-ink">Cosine CC · θ=0.52</span>
+              <span className="font-mono text-ink">
+                Avg-link cosine · θ={(calibration?.cosine_edge_threshold ?? 0.56).toFixed(2)}
+              </span>
             </div>
             <div className="flex justify-between">
               <span>Bootstrap resamples</span>
-              <span className="font-mono tabular-nums text-ink">25 × 80% subsample</span>
+              <span className="font-mono tabular-nums text-ink">20 × 80% subsample</span>
             </div>
             <div className="flex justify-between">
               <span>Pre-scrubbed noise</span>
@@ -330,7 +356,7 @@ export const ClusterMapView: React.FC<ClusterMapViewProps> = ({
       </div>
 
       {/* Medoid Gallery Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+      <div className={`grid grid-cols-1 gap-5 ${visibleClusters.length <= 2 ? 'md:grid-cols-2' : 'md:grid-cols-3'}`}>
         {visibleClusters.map((c) => (
           <div key={c.cluster_id} className="bg-surface border border-line rounded-md overflow-hidden flex flex-col">
             <div className="aspect-[16/10] bg-surface-muted border-b border-line relative overflow-hidden">
@@ -343,10 +369,16 @@ export const ClusterMapView: React.FC<ClusterMapViewProps> = ({
                 />
               ) : (
                 <div className="w-full h-full flex flex-col items-center justify-center p-5 text-center">
-                  <span className="text-xs font-mono text-ink-muted">AUDIO-ONLY CLUSTER</span>
-                  <span className="text-sm font-semibold text-ink mt-1">{c.acoustic_signature}</span>
+                  <span className="text-xs font-mono text-ink-muted">
+                    {c.cross_modal_rate > 0 ? 'MULTIMODAL EMBEDDING CLUSTER' : 'AUDIO-ONLY CLUSTER'}
+                  </span>
+                  <span className="text-sm font-semibold text-ink mt-1">
+                    {c.dominant_habitat.replace(/_/g, ' ')} · {c.acoustic_signature}
+                  </span>
                   <span className="text-xs text-ink-secondary mt-1">
-                    No paired camera-trap frame yet
+                    {c.cross_modal_rate > 0
+                      ? `${(c.cross_modal_rate * 100).toFixed(0)}% cross-modal audio + vision vectors (no raw JPG attached)`
+                      : 'No paired camera-trap frame yet'}
                   </span>
                 </div>
               )}

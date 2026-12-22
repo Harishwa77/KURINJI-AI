@@ -13,7 +13,6 @@ import {
 import {
   autoDetectColumnMapping,
   downloadEmptyTemplateCsv,
-  downloadSampleBenchmarkCsv,
   ParsedTable,
   parseCsvText,
   parseJsonManifest,
@@ -35,7 +34,7 @@ interface UploadRunViewProps {
   isRealUpload: boolean;
   lastResult: PipelineRunResult | null;
   onRunComplete: (result: PipelineRunResult) => void;
-  onResetToDemo: () => void;
+  onClearRun: () => void;
   onNavigateTab: (tab: 'queue' | 'clusters' | 'scorecard') => void;
   onSelectSample: (sampleId: string) => void;
 }
@@ -62,7 +61,7 @@ export const UploadRunView: React.FC<UploadRunViewProps> = ({
   isRealUpload,
   lastResult,
   onRunComplete,
-  onResetToDemo,
+  onClearRun,
   onNavigateTab,
   onSelectSample,
 }) => {
@@ -127,7 +126,7 @@ export const UploadRunView: React.FC<UploadRunViewProps> = ({
     }
     setRunning(true);
     setError(null);
-    setLogs(['Initializing Mission 02 multimodal ML pipeline...']);
+    setLogs(['Initializing Kurinji AI (Mission 02) multimodal ML pipeline...']);
     try {
       const res = await runMission02Pipeline({
         manifest,
@@ -185,39 +184,32 @@ export const UploadRunView: React.FC<UploadRunViewProps> = ({
           </div>
           {isRealUpload && (
             <button
-              onClick={onResetToDemo}
+              onClick={onClearRun}
               className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-line rounded-md bg-surface hover:bg-surface-muted text-ink-secondary hover:text-ink whitespace-nowrap shrink-0"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              Restore Demo
+              Clear Run
             </button>
           )}
         </div>
       </div>
 
       {subTab === 'protocol' ? (
-        <ProtocolView onSelectSample={onSelectSample} />
+        <ProtocolView audit={lastResult?.audit ?? null} onSelectSample={onSelectSample} />
       ) : (
         <div className="space-y-6">
-          {/* Template Download Strip */}
+          {/* Blank Template Download Strip */}
           <div className="bg-surface border border-line rounded-md px-4 py-3 flex flex-col md:flex-row md:items-center justify-between gap-3">
             <div className="text-xs text-ink-secondary">
-              <span className="font-semibold text-ink">Need a test file?</span> Download a ready-to-run 94-row stress benchmark CSV with embeddings (or a blank manifest template) and upload it right below.
+              <span className="font-semibold text-ink">Formatting your dataset?</span> Download a blank header-only manifest CSV template (no demo rows) matching the pipeline schema.
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
-                onClick={downloadSampleBenchmarkCsv}
+                onClick={downloadEmptyTemplateCsv}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-surface-muted hover:bg-line text-ink rounded transition-colors whitespace-nowrap shrink-0"
               >
                 <Download className="w-3.5 h-3.5" />
-                Download Benchmark CSV
-              </button>
-              <button
-                onClick={downloadEmptyTemplateCsv}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-line hover:bg-surface-muted text-ink-secondary hover:text-ink rounded transition-colors whitespace-nowrap shrink-0"
-              >
-                <Download className="w-3.5 h-3.5" />
-                Manifest Template
+                Download Manifest Template
               </button>
             </div>
           </div>

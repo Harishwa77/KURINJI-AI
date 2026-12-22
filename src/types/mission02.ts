@@ -69,7 +69,6 @@ export interface SampleEvidence {
   bio_energy?: number;
   audio_profile: AudioProfile;
   overlap_present: boolean;
-  demo_story?: 'known_win' | 'conflict_catch' | 'novel_cluster' | 'noise_scrub';
   // Projection coordinates (biased raw vs CORAL-debiased)
   proj_raw: [number, number];
   proj_debiased: [number, number];

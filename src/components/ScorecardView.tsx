@@ -1,20 +1,24 @@
-import React from 'react';
-import { CalibrationSummary, RocPoint, ScorecardRow } from '../types/mission02';
+import React, { useMemo } from 'react';
+import { CalibrationSummary, PredictionRow, RocPoint, ScorecardRow } from '../types/mission02';
 
 interface ScorecardViewProps {
+  rows: PredictionRow[];
   scorecard: ScorecardRow[];
   rocPoints: RocPoint[];
   calibration: CalibrationSummary | null;
   sourceLabel: string;
   isRealUpload: boolean;
+  onOpenUpload: () => void;
 }
 
 export const ScorecardView: React.FC<ScorecardViewProps> = ({
+  rows,
   scorecard,
   rocPoints,
   calibration,
   sourceLabel,
   isRealUpload,
+  onOpenUpload,
 }) => {
   const validAurocs = scorecard.map((r) => r.auroc).filter((v): v is number => v !== null);
   const validFprs = scorecard.map((r) => r.fpr95).filter((v): v is number => v !== null);
@@ -32,6 +36,103 @@ export const ScorecardView: React.FC<ScorecardViewProps> = ({
       : null;
   const meanStab =
     validStabs.length > 0 ? validStabs.reduce((a, b) => a + b, 0) / validStabs.length : null;
+
+  // Live biodiversity trends & ecological correlation analytics (PS2 §4F & §5.5)
+  const ecoStats = useMemo(() => {
+    const habMap = new Map<
+      string,
+      { total: number; known: number; unknown: number; review: number; noise: number; species: Set<string> }
+    >();
+    const stationMap = new Map<
+      string,
+      { total: number; snrSum: number; unknown: number; review: number; noise: number }
+    >();
+    const knownCounts = new Map<string, number>();
+    const days = new Set<string>();
+    let completeAVM = 0;
+    let audioOnly = 0;
+    let visionOnly = 0;
+    let missingMeta = 0;
+    let knownSnrSum = 0;
+    let knownSnrN = 0;
+    let noiseSnrSum = 0;
+    let noiseSnrN = 0;
+
+    for (const r of rows) {
+      const hab = r.evidence.habitat || 'unspecified';
+      if (!habMap.has(hab)) {
+        habMap.set(hab, { total: 0, known: 0, unknown: 0, review: 0, noise: 0, species: new Set() });
+      }
+      const h = habMap.get(hab)!;
+      h.total++;
+      if (r.triage_status === 'KNOWN_SPECIES') {
+        h.known++;
+        h.species.add(r.predicted_species);
+        knownCounts.set(r.predicted_species, (knownCounts.get(r.predicted_species) ?? 0) + 1);
+      } else if (r.triage_status === 'UNKNOWN_CLUSTER') {
+        h.unknown++;
+      } else if (r.triage_status === 'REVIEW_CONFLICT_OR_LOW_CONF') {
+        h.review++;
+      } else {
+        h.noise++;
+      }
+
+      const st = r.evidence.recorder_id || 'unknown';
+      if (!stationMap.has(st)) {
+        stationMap.set(st, { total: 0, snrSum: 0, unknown: 0, review: 0, noise: 0 });
+      }
+      const s = stationMap.get(st)!;
+      s.total++;
+      s.snrSum += r.snr_db;
+      if (r.triage_status === 'UNKNOWN_CLUSTER') s.unknown++;
+      if (r.triage_status === 'REVIEW_CONFLICT_OR_LOW_CONF') s.review++;
+      if (r.triage_status === 'ENVIRONMENTAL_NOISE') s.noise++;
+
+      if (r.evidence.captured_at) days.add(r.evidence.captured_at.slice(0, 10));
+      if (r.audio_present && r.image_present && r.meta_present) completeAVM++;
+      else if (r.audio_present && !r.image_present) audioOnly++;
+      else if (!r.audio_present && r.image_present) visionOnly++;
+      if (!r.meta_present) missingMeta++;
+
+      if (r.triage_status === 'KNOWN_SPECIES' && r.audio_present) {
+        knownSnrSum += r.snr_db;
+        knownSnrN++;
+      } else if (r.triage_status === 'ENVIRONMENTAL_NOISE') {
+        noiseSnrSum += r.snr_db;
+        noiseSnrN++;
+      }
+    }
+
+    const totalKnown = Array.from(knownCounts.values()).reduce((a, b) => a + b, 0);
+    let shannon = 0;
+    if (totalKnown > 0) {
+      knownCounts.forEach((c) => {
+        const p = c / totalKnown;
+        shannon -= p * Math.log(p);
+      });
+    }
+
+    const habitats = Array.from(habMap.entries())
+      .map(([name, d]) => ({ name, ...d, richness: d.species.size }))
+      .sort((a, b) => b.total - a.total);
+    const stations = Array.from(stationMap.entries())
+      .map(([id, d]) => ({ id, ...d, meanSnr: d.snrSum / Math.max(1, d.total) }))
+      .sort((a, b) => b.total - a.total);
+
+    return {
+      habitats,
+      stations,
+      shannon,
+      richness: knownCounts.size,
+      uniqueDays: days.size,
+      completeAVM,
+      audioOnly,
+      visionOnly,
+      missingMeta,
+      meanKnownSnr: knownSnrN > 0 ? knownSnrSum / knownSnrN : null,
+      meanNoiseSnr: noiseSnrN > 0 ? noiseSnrSum / noiseSnrN : null,
+    };
+  }, [rows]);
 
   // SVG ROC chart dimensions
   const w = 440;
@@ -52,11 +153,31 @@ export const ScorecardView: React.FC<ScorecardViewProps> = ({
     .map((p, i) => `${i === 0 ? 'M' : 'L'} ${x(p.fpr)} ${y(p.tpr_naive)}`)
     .join(' ');
 
+  if (rows.length === 0) {
+    return (
+      <div className="bg-surface border border-line rounded-md p-12 text-center space-y-4">
+        <p className="text-xs font-mono text-ink-muted">No Evaluation Data</p>
+        <h1 className="text-2xl font-semibold tracking-tight text-ink">
+          Upload data to compute scorecard &amp; biodiversity trends
+        </h1>
+        <p className="text-sm text-ink-secondary max-w-lg mx-auto leading-relaxed">
+          Open-set AUROC, FPR@95TPR, calibration telemetry, habitat triage distributions, Shannon diversity, and station coverage compute live after running your dataset.
+        </p>
+        <button
+          onClick={onOpenUpload}
+          className="px-4 py-2 text-xs font-semibold text-white bg-accent hover:bg-accent-hover rounded-md transition-colors"
+        >
+          Go to Upload &amp; Run
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
       <div className="border-b border-line pb-5 max-w-3xl">
         <p className="text-xs font-mono text-ink-muted mb-1">
-          {sourceLabel} · {isRealUpload ? 'Computed live from uploaded run' : 'Benchmark replay snapshot (102 unique records)'}
+          {sourceLabel} · {isRealUpload ? 'Computed live from uploaded run' : 'Live run metrics'}
         </p>
         <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-ink">
           Stress-Test Evaluation Scorecard
@@ -108,7 +229,7 @@ export const ScorecardView: React.FC<ScorecardViewProps> = ({
           <div className="px-4 py-3 border-b border-line flex items-center justify-between">
             <h2 className="text-sm font-semibold text-ink">Regime / Split Breakdown</h2>
             <span className="text-xs font-mono text-ink-muted">
-              {isRealUpload ? 'live upload metrics' : 'configs/mission02_benchmark.yaml'}
+              {isRealUpload ? 'live upload metrics' : 'configs/mission02.yaml'}
             </span>
           </div>
           {scorecard.length === 0 ? (
@@ -299,6 +420,120 @@ export const ScorecardView: React.FC<ScorecardViewProps> = ({
               : ' removes microphone and camera lighting drift before cosine graph clustering.'}{' '}
             Ambiguous or conflicting samples abstain to <span className="font-mono text-ink">REVIEW_CONFLICT_OR_LOW_CONF</span> rather than forcing an argmax label.
           </p>
+        </div>
+      </div>
+      {/* Biodiversity Trends & Ecological Correlations (PS2 §4F & §5.5) */}
+      <div className="bg-surface border border-line rounded-md p-5 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 border-b border-line pb-4">
+          <div>
+            <h2 className="text-sm font-semibold text-ink">Biodiversity Trends &amp; Ecological Correlations</h2>
+            <p className="text-xs text-ink-muted mt-0.5">
+              Live spatial, acoustic, and taxonomic distribution computed from all {rows.length} triaged records.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-x-5 gap-y-1 text-xs font-mono tabular-nums text-ink-secondary">
+            <span>
+              Richness <strong className="text-ink">{ecoStats.richness}</strong> spp
+            </span>
+            <span>
+              Shannon H&prime; <strong className="text-accent">{ecoStats.shannon.toFixed(2)}</strong>
+            </span>
+            <span>
+              Span <strong className="text-ink">{ecoStats.uniqueDays}</strong> day(s)
+            </span>
+            {ecoStats.meanKnownSnr !== null && ecoStats.meanNoiseSnr !== null && (
+              <span>
+                SNR Δ{' '}
+                <strong className="text-ink">
+                  {(ecoStats.meanKnownSnr - ecoStats.meanNoiseSnr).toFixed(1)} dB
+                </strong>
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* Habitat x Triage Stacked Distribution */}
+          <div className="lg:col-span-6 space-y-3">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-medium text-ink">Triage Distribution by Habitat</span>
+              <div className="flex flex-wrap items-center gap-3 text-[11px] text-ink-muted">
+                <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-sm bg-accent" /> Known</span>
+                <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-sm bg-crimson" /> Unknown</span>
+                <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-sm bg-amber" /> Review</span>
+                <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-sm bg-slate-blue" /> Noise</span>
+              </div>
+            </div>
+            <div className="space-y-2.5">
+              {ecoStats.habitats.map((h) => (
+                <div key={h.name} className="space-y-1">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-ink font-medium">{h.name.replace(/_/g, ' ')}</span>
+                    <span className="font-mono tabular-nums text-ink-muted text-[11px]">
+                      n={h.total} · {h.richness} spp
+                    </span>
+                  </div>
+                  <div className="h-3 w-full bg-surface-muted rounded overflow-hidden flex">
+                    {h.known > 0 && (
+                      <div className="bg-accent h-full" style={{ width: `${(h.known / h.total) * 100}%` }} title={`Known: ${h.known}`} />
+                    )}
+                    {h.unknown > 0 && (
+                      <div className="bg-crimson h-full" style={{ width: `${(h.unknown / h.total) * 100}%` }} title={`Unknown: ${h.unknown}`} />
+                    )}
+                    {h.review > 0 && (
+                      <div className="bg-amber h-full" style={{ width: `${(h.review / h.total) * 100}%` }} title={`Review: ${h.review}`} />
+                    )}
+                    {h.noise > 0 && (
+                      <div className="bg-slate-blue h-full" style={{ width: `${(h.noise / h.total) * 100}%` }} title={`Noise: ${h.noise}`} />
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="pt-2 border-t border-line flex flex-wrap gap-x-5 gap-y-1 text-[11px] font-mono tabular-nums text-ink-muted">
+              <span>Full A+V+M: <strong className="text-ink">{ecoStats.completeAVM}</strong></span>
+              <span>Audio-only: <strong className="text-ink">{ecoStats.audioOnly}</strong></span>
+              <span>Vision-only: <strong className="text-ink">{ecoStats.visionOnly}</strong></span>
+              <span>Missing meta: <strong className="text-ink">{ecoStats.missingMeta}</strong></span>
+            </div>
+          </div>
+
+          {/* Recorder / Station Ecological Spread */}
+          <div className="lg:col-span-6 overflow-x-auto thin-scroll">
+            <div className="text-xs font-medium text-ink mb-2">Recorder Station Coverage &amp; Signal Quality</div>
+            <table className="w-full text-left border-collapse text-xs font-mono tabular-nums">
+              <thead>
+                <tr className="border-b border-line bg-surface-muted/60 text-ink-secondary font-sans">
+                  <th className="py-2 px-3">Station</th>
+                  <th className="py-2 px-2 text-right">N</th>
+                  <th className="py-2 px-2 text-right">Mean SNR</th>
+                  <th className="py-2 px-2 text-right">Unknown</th>
+                  <th className="py-2 px-2 text-right">Review</th>
+                  <th className="py-2 px-3 text-right">Noise</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {ecoStats.stations.map((s) => (
+                  <tr key={s.id} className="hover:bg-surface-muted/40">
+                    <td className="py-2 px-3 text-ink font-medium">{s.id}</td>
+                    <td className="py-2 px-2 text-right text-ink-secondary">{s.total}</td>
+                    <td className="py-2 px-2 text-right text-ink-secondary">
+                      {s.meanSnr >= 0 ? '+' : ''}{s.meanSnr.toFixed(1)} dB
+                    </td>
+                    <td className={`py-2 px-2 text-right ${s.unknown > 0 ? 'text-crimson font-semibold' : 'text-ink-muted'}`}>
+                      {s.unknown}
+                    </td>
+                    <td className={`py-2 px-2 text-right ${s.review > 0 ? 'text-amber font-semibold' : 'text-ink-muted'}`}>
+                      {s.review}
+                    </td>
+                    <td className={`py-2 px-3 text-right ${s.noise > 0 ? 'text-slate-blue font-semibold' : 'text-ink-muted'}`}>
+                      {s.noise}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
     </div>

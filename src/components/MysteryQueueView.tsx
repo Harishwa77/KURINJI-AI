@@ -10,7 +10,6 @@ interface MysteryQueueViewProps {
   replayMode: ReplayMode;
   onReplayModeChange: (mode: ReplayMode) => void;
   onSelectSample: (sampleId: string) => void;
-  onJumpToDemo: (story: 'known_win' | 'conflict_catch' | 'novel_cluster' | 'noise_scrub') => void;
   onOpenUpload: () => void;
 }
 
@@ -37,7 +36,6 @@ export const MysteryQueueView: React.FC<MysteryQueueViewProps> = ({
   replayMode,
   onReplayModeChange,
   onSelectSample,
-  onJumpToDemo,
   onOpenUpload,
 }) => {
   const [filter, setFilter] = useState<'ALL' | TriageStatus>('ALL');
@@ -75,6 +73,26 @@ export const MysteryQueueView: React.FC<MysteryQueueViewProps> = ({
       return true;
     });
   }, [rows, filter, query, onlyHighPriority]);
+
+  if (rows.length === 0) {
+    return (
+      <div className="bg-surface border border-line rounded-md p-12 text-center space-y-4">
+        <p className="text-xs font-mono text-ink-muted">No Dataset Loaded</p>
+        <h1 className="text-2xl font-semibold tracking-tight text-ink">
+          Upload data to populate the triage queue
+        </h1>
+        <p className="text-sm text-ink-secondary max-w-lg mx-auto leading-relaxed">
+          All demo and synthetic records have been removed. Upload a CSV/JSON manifest, audio recordings, or camera-trap images to run live 4-way open-set triage.
+        </p>
+        <button
+          onClick={onOpenUpload}
+          className="px-4 py-2 text-xs font-semibold text-white bg-accent hover:bg-accent-hover rounded-md transition-colors"
+        >
+          Go to Upload &amp; Run
+        </button>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -163,8 +181,8 @@ export const MysteryQueueView: React.FC<MysteryQueueViewProps> = ({
         </div>
       </div>
 
-      {/* Quick-Jump Walkthrough or Real Upload Status Banner */}
-      {isRealUpload ? (
+      {/* Live Upload Status Banner */}
+      {isRealUpload && (
         <div className="bg-surface border border-line rounded-md px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="text-xs text-ink-secondary">
             <span className="font-semibold text-accent">Live Upload Active:</span> Showing real ML pipeline outputs computed directly from your uploaded data.
@@ -176,42 +194,6 @@ export const MysteryQueueView: React.FC<MysteryQueueViewProps> = ({
             Re-tune or Upload More Data
           </button>
         </div>
-      ) : (
-        <div className="bg-surface border border-line rounded-md px-4 py-3 flex flex-col md:flex-row md:items-center justify-between gap-3">
-          <div className="text-xs text-ink-secondary">
-            <span className="font-semibold text-ink">Benchmark Replay Exemplars:</span>{' '}
-            Inspect verified pipeline outputs or{' '}
-            <button onClick={onOpenUpload} className="underline text-accent hover:text-accent-hover font-medium">
-              upload your own data
-            </button>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              onClick={() => onJumpToDemo('known_win')}
-              className="px-3 py-1.5 text-xs font-medium bg-surface-muted hover:bg-line text-ink rounded transition-colors whitespace-nowrap shrink-0"
-            >
-              1. Known Win (UPL_0040)
-            </button>
-            <button
-              onClick={() => onJumpToDemo('conflict_catch')}
-              className="px-3 py-1.5 text-xs font-medium bg-surface-muted hover:bg-line text-ink rounded transition-colors whitespace-nowrap shrink-0"
-            >
-              2. Conflict Catch (UPL_0063)
-            </button>
-            <button
-              onClick={() => onJumpToDemo('noise_scrub')}
-              className="px-3 py-1.5 text-xs font-medium bg-surface-muted hover:bg-line text-ink rounded transition-colors whitespace-nowrap shrink-0"
-            >
-              3. Noise Scrub (UPL_0095)
-            </button>
-            <button
-              onClick={() => onJumpToDemo('novel_cluster')}
-              className="px-3 py-1.5 text-xs font-medium bg-accent text-white hover:bg-accent-hover rounded transition-colors whitespace-nowrap shrink-0"
-            >
-              4. Novel Cluster (UPL_0083)
-            </button>
-          </div>
-      </div>
       )}
 
       {/* Table Filter Bar */}
