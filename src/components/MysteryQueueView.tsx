@@ -80,15 +80,22 @@ export const MysteryQueueView: React.FC<MysteryQueueViewProps> = ({
     <div className="space-y-6">
       {/* Intro & Live Fallback Toolbar */}
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 border-b border-line pb-5">
-        <div className="max-w-2xl">
+        <div className="max-w-3xl pl-4 border-l-2 border-accent">
           <p className="text-xs font-mono text-ink-muted mb-1">
             {sourceLabel} · {rows.length} rows
           </p>
           <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-ink text-balance">
             Mystery &amp; Priority Triage Queue
           </h1>
-          <p className="text-sm text-ink-secondary mt-1.5 leading-relaxed">
-            Every capture is routed through hard 4-way abstention, reliability-weighted fusion, and nuisance scrubbing before clustering.
+          <p className="text-sm text-ink-secondary mt-2 leading-relaxed">
+            <span className="font-semibold text-ink">Kurinji AI</span> transforms noisy Nilgiri cloud-forest streams into auditable biodiversity discovery — fusing{' '}
+            <span className="font-medium text-accent">SNR-gated PCEN/STFT bioacoustics</span>,{' '}
+            <span className="font-medium text-slate-blue">Laplacian vision quality</span>, and{' '}
+            <span className="font-medium text-amber">Bayesian habitat priors</span> through{' '}
+            <span className="font-mono text-xs text-ink">CORAL-lite</span> residual debiasing,{' '}
+            <span className="font-mono text-xs text-ink">Free-Energy + k-NN</span> open-set scoring, and{' '}
+            <span className="font-medium text-crimson">hard 4-way abstention</span> before{' '}
+            <span className="font-mono text-xs text-ink">bootstrap-verified</span> cosine graph clustering.
           </p>
         </div>
 

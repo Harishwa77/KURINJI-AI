@@ -1,6 +1,7 @@
 # Kurinji AI — Mission 02 (Ooty Hacks 2026)
 
-Multimodal open-set biodiversity triage, nuisance-free unknown-species clustering, and ecological plausibility verification.
+> **Named after the Nilgiri flower that blooms once every 12 years, Kurinji AI surfaces the species ecosystems hide between the noise.**  
+> An open-set multimodal discovery observatory uniting **SNR-gated PCEN/STFT bioacoustics**, **Laplacian sharpness & occlusion vision scoring**, **within-class residual CORAL-lite debiasing**, **K-Means++ multi-prototype sub-centers**, **temperature-calibrated Free-Energy + k-NN novelty detection**, **ecological habitat priors**, and **modality-masked cosine graph clustering** — all governed by **hard 4-way abstention** (never forced argmax) and a strict **22-column reproducible output contract**.
 
 This application runs **100% locally / offline**. No `GEMINI_API_KEY` or external API credentials are required.
 
