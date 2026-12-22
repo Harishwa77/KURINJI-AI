@@ -1,4 +1,4 @@
-# Beyond the Canopy — Mission 02 (Ooty Hacks 2026)
+# Kurinji AI — Mission 02 (Ooty Hacks 2026)
 
 Multimodal open-set biodiversity triage, nuisance-free unknown-species clustering, and ecological plausibility verification.
 
@@ -11,16 +11,34 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:3000`. The dashboard exposes 5 tabs (`Upload`, `Queue`, `Inspector`, `Clusters`, `Scorecard`) and exports predictions strictly matching the mandatory 22-column contract.
+Open `http://localhost:3000`. The dashboard exposes 5 tabs (`Upload`, `Queue`, `Inspector`, `Clusters`, `Scorecard`), boots directly into the frozen **Benchmark Replay Snapshot · 102 Unique Records** (`src/data/benchmarkSnapshot.json`), and exports predictions strictly matching the mandatory 22-column contract.
 
-### Built-in Benchmark CSV
+### Verified Benchmark Results (`mission02_upload_benchmark.csv`)
 
-On the **Upload** tab, download the deterministic `mission02_upload_benchmark.csv` dataset (104 rows including 2 duplicate IDs → 102 unique rows, 16-D `audio_emb` and `vision_emb` columns, 5 known species, 7 splits including `heldout_unknown`, `conflict`, `missing_modality`, `noisy`, and `env_noise`), then run the pipeline live in the browser.
+104 input rows (2 duplicate IDs dropped → **102 unique records**), 16-D `audio_emb` / `vision_emb` columns, 5 known species, 7 splits:
+
+- **Calibration:** `T_audio=0.65`, `T_image=1.05`, `T_meta=1.85`, ECE **`0.123 → 0.064`**, within-class residual debiasing **`74%`** shift variance reduction.
+- **Auto-derived thresholds (60 clean known rows):** `knownOodMax=0.150`, `unknownOodMin=0.180`, `unknownNoveltyMin=0.160`.
+- **Open-set detection:** AUROC **`0.988`**, FPR@95TPR **`0.026` (`2.6%`)** (vs naive MSP `0.944`).
+- **Triage & abstention (`1.000` across all 7 splits):**
+  - `train_clean` (`n=40`): `40/40 KNOWN_SPECIES`
+  - `val_clean` (`n=10`): `10/10 KNOWN_SPECIES`
+  - `missing_modality` (`n=8`): `8/8 KNOWN_SPECIES`
+  - `noisy` (`n=12`): `10 KNOWN_SPECIES`, `2 REVIEW_CONFLICT_OR_LOW_CONF` (`UPL_0052` SNR `-2.2 dB`, `UPL_0060` SNR `2.0 dB`)
+  - `conflict` (`n=8`): `8/8 REVIEW_CONFLICT_OR_LOW_CONF`
+  - `env_noise` (`n=8`): `8/8 ENVIRONMENTAL_NOISE`
+  - `heldout_unknown` (`n=16`): `16/16 UNKNOWN_CLUSTER`
+- **Novel clusters (2 pure `CANDIDATE_NOVEL_SPECIES`, bootstrap stability `1.000`):**
+  - `CLU_01`: medoid `UPL_0083`, size `8`, stability `1.000`, cross-modal `1.00`
+  - `CLU_02`: medoid `UPL_0090`, size `8`, stability `1.000`, cross-modal `0.63` (includes vision-dropped audio-only rows)
+
+### Key Open-Set & Phase-2 Safeguards
 
 - Per-modality temperature scaling enforces a floor of `T >= 0.65` so compact embeddings are not over-sharpened.
-- Open-set thresholds (`knownOodMax`, `unknownOodMin`, `unknownNoveltyMin`) are auto-derived strictly from clean labeled known rows (never touching unknown/noise rows, `split`, or `sample_id`) and displayed in **Scorecard → Calibration Telemetry**.
-- Triage order evaluates `ENVIRONMENTAL_NOISE` → `UNKNOWN_CLUSTER` → modality/habitat conflicts (`REVIEW_CONFLICT_OR_LOW_CONF`) → `KNOWN_SPECIES` → low-signal abstention.
-- Missing modalities are handled with per-modality masked cosine similarity (no zero-padding dilution) before cosine graph clustering.
+- Biological novelty is gated by signal integrity (`bioIntegrity` & `snrIntegrity`) so degraded rain/noise recordings cannot claim a new species.
+- Triage order evaluates `ENVIRONMENTAL_NOISE` → `UNKNOWN_CLUSTER` (guarded against high-confidence contradictory audio/image known-species pairs `min(aConf, vConf) >= 0.8`) → explicit conflicts (`REVIEW_CONFLICT_OR_LOW_CONF`) → `KNOWN_SPECIES` → low-signal abstention.
+- Sparse-label & no-label modes: if fewer than **6** clean labeled known rows exist (or no labels are provided), the pipeline falls back to config thresholds with an explicit log warning and still emits the strict 22-column contract.
+- Missing modalities use per-modality masked cosine similarity (no zero-padding dilution) before average-linkage cosine graph clustering (`cosineEdgeThreshold=0.56`, `minClusterSize=3`, `subcentersPerClass=3`).
 
 ## Python CLI Pipeline
 

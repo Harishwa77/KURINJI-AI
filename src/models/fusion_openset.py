@@ -1,5 +1,5 @@
 """Calibration, reliability-weighted fusion, conflict detection, open-set scoring,
-and strict 4-way triage for Mission 02 — Beyond the Canopy.
+and strict 4-way triage for Mission 02 — Kurinji AI.
 """
 from __future__ import annotations
 
@@ -240,8 +240,16 @@ def score_sample(
     else:
         proto_ood = 0.50
 
+    bio_integrity = float(np.clip((bio_energy - 0.30) / 0.35, 0.25, 1.0))
+    snr_integrity = float(np.clip((snr_db + 3.0) / 8.0, 0.25, 1.0))
     ood_score = float(np.clip(0.36 * e_ood + 0.28 * msp_ood + 0.36 * proto_ood, 0.0, 1.0))
-    novelty_score = float(np.clip(0.48 * proto_ood + 0.34 * knn_novelty_dist + 0.18 * e_ood, 0.0, 1.0))
+    novelty_score = float(
+        np.clip(
+            (0.48 * proto_ood + 0.34 * knn_novelty_dist + 0.18 * e_ood) * bio_integrity * snr_integrity,
+            0.0,
+            1.0,
+        )
+    )
 
     audio_vs_image_conflict = False
     bio_vs_habitat_conflict = False
@@ -316,7 +324,14 @@ def apply_triage(
             f"Low bio-energy ({scored['bio_energy']:.2f}) with degraded signal "
             f"(SNR {scored['snr_db']:+.1f} dB, sharpness {scored['blur_score']:.2f}); routed out prior to clustering."
         )
-    elif scored["ood_score"] >= unknown_ood_min and scored["novelty_score"] >= unknown_novelty_min:
+    elif (
+        scored["ood_score"] >= unknown_ood_min
+        and scored["novelty_score"] >= unknown_novelty_min
+        and not (
+            scored["audio_vs_image_conflict"]
+            and min(float(scored["audio_conf"] or 0.0), float(scored["image_conf"] or 0.0)) >= 0.8
+        )
+    ):
         triage_status = "UNKNOWN_CLUSTER"
         pred_out = "UNCATALOGUED_TAXA"
         explanation = (

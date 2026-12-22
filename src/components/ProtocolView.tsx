@@ -138,19 +138,19 @@ export const ProtocolView: React.FC<ProtocolViewProps> = ({ onSelectSample }) =>
               act: 'Act 1 · 0:00–0:55',
               title: 'Verified Known Win',
               sample: 'UPL_0040',
-              body: 'Open val_clean Nilgiritragus hylocrius capture: 79.4% calibrated confidence, OOD 0.100, and habitat prior 0.883 (10/10 val_clean, 40/40 train_clean).',
+              body: 'Open val_clean Nilgiritragus hylocrius capture: 79.4% calibrated confidence, OOD 0.100, habitat prior 0.883, weights audio 0.467 / image 0.362 / meta 0.171 (10/10 val_clean, 40/40 train_clean, 8/8 missing_modality).',
             },
             {
               act: 'Act 2 · 0:55–1:55',
               title: 'Conflict & Noise Catch',
               sample: 'UPL_0063',
-              body: 'Inspect AUDIO_VS_IMAGE conflict (Montecincla 87% vs Sholicola 91%), habitat mismatch UPL_0064 (prior 0.069), and scrubbed misfire UPL_0095 (SNR -4.7 dB, blur 0.19).',
+              body: 'Inspect UPL_0063 AUDIO_VS_IMAGE (Montecincla 87% vs Sholicola 91%), UPL_0064 BIOLOGY_VS_HABITAT (prior 0.069, tea_edge_buffer), UPL_0095 rain capture (bio-energy 0.21, SNR -4.7 dB, blur 0.19, novelty 0.042 → ENVIRONMENTAL_NOISE), and UPL_0052 (SNR -2.2 dB, novelty 0.055 → review). 8/8 conflicts, 8/8 noise, 12/12 noisy knowns.',
             },
             {
               act: 'Act 3 · 1:55–3:00',
               title: 'Novel Cluster Discovery',
-              sample: 'UPL_0090',
-              body: 'Open CLU_01 medoid UPL_0090 (size 9, stability 1.000, includes audio-only drops) and CLU_02 medoid UPL_0083 (size 8, stability 1.000) — 16/16 unknown recall, AUROC 0.988.',
+              sample: 'UPL_0083',
+              body: 'Open CLU_01 (medoid UPL_0083, size 8, stability 1.000, CANDIDATE_NOVEL_SPECIES) and CLU_02 (medoid UPL_0090, size 8, stability 1.000, CANDIDATE_NOVEL_SPECIES, audio-only drops grouped). 16/16 heldout_unknown abstained, AUROC 0.988, FPR@95TPR 2.6%.',
             },
           ].map((item) => (
             <button

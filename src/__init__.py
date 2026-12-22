@@ -1,1 +1,1 @@
-"""Mission 02 — Beyond the Canopy ML Pipeline."""
+"""Mission 02 — Kurinji AI ML Pipeline."""

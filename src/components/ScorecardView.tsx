@@ -56,7 +56,7 @@ export const ScorecardView: React.FC<ScorecardViewProps> = ({
     <div className="space-y-6">
       <div className="border-b border-line pb-5 max-w-3xl">
         <p className="text-xs font-mono text-ink-muted mb-1">
-          {sourceLabel} · {isRealUpload ? 'Computed live from uploaded run' : 'Proxy adversarial benchmark'}
+          {sourceLabel} · {isRealUpload ? 'Computed live from uploaded run' : 'Benchmark replay snapshot (102 unique records)'}
         </p>
         <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-ink">
           Stress-Test Evaluation Scorecard
@@ -108,7 +108,7 @@ export const ScorecardView: React.FC<ScorecardViewProps> = ({
           <div className="px-4 py-3 border-b border-line flex items-center justify-between">
             <h2 className="text-sm font-semibold text-ink">Regime / Split Breakdown</h2>
             <span className="text-xs font-mono text-ink-muted">
-              {isRealUpload ? 'live upload metrics' : 'configs/mission02.yaml'}
+              {isRealUpload ? 'live upload metrics' : 'configs/mission02_benchmark.yaml'}
             </span>
           </div>
           {scorecard.length === 0 ? (
@@ -214,7 +214,20 @@ export const ScorecardView: React.FC<ScorecardViewProps> = ({
               <span className="inline-flex items-center gap-2">
                 <span className="w-4 h-0.5 bg-line-strong inline-block border-t border-dashed border-ink-muted" /> Naive Softmax Argmax (MSP)
               </span>
-              <span className="font-mono text-ink-muted">{isRealUpload ? 'plotted' : '0.818'}</span>
+              <span className="font-mono text-ink-muted">
+                {rocPoints.length > 1
+                  ? (() => {
+                      let auc = 0;
+                      for (let i = 1; i < rocPoints.length; i++) {
+                        auc +=
+                          (rocPoints[i].fpr - rocPoints[i - 1].fpr) *
+                          (rocPoints[i].tpr_naive + rocPoints[i - 1].tpr_naive) *
+                          0.5;
+                      }
+                      return auc.toFixed(3);
+                    })()
+                  : 'plotted'}
+              </span>
             </div>
           </div>
         </div>
@@ -243,21 +256,38 @@ export const ScorecardView: React.FC<ScorecardViewProps> = ({
             )}
           </p>
           {calibration && (
-            <p className="mt-2">
-              Open-set thresholds ({calibration.thresholds_auto_derived ? 'auto-derived from clean known rows' : 'config defaults'}) —{' '}
-              <span className="font-mono tabular-nums text-ink">
-                knownOodMax={calibration.derived_known_ood_max.toFixed(3)}
-              </span>
-              ,{' '}
-              <span className="font-mono tabular-nums text-ink">
-                unknownOodMin={calibration.derived_unknown_ood_min.toFixed(3)}
-              </span>
-              ,{' '}
-              <span className="font-mono tabular-nums text-ink">
-                unknownNoveltyMin={calibration.derived_unknown_novelty_min.toFixed(3)}
-              </span>
-              .
-            </p>
+            <>
+              <p className="mt-2">
+                Open-set thresholds ({calibration.thresholds_auto_derived ? 'auto-derived from clean known rows' : 'config defaults'}) —{' '}
+                <span className="font-mono tabular-nums text-ink">
+                  knownOodMax={calibration.derived_known_ood_max.toFixed(3)}
+                </span>
+                ,{' '}
+                <span className="font-mono tabular-nums text-ink">
+                  unknownOodMin={calibration.derived_unknown_ood_min.toFixed(3)}
+                </span>
+                ,{' '}
+                <span className="font-mono tabular-nums text-ink">
+                  unknownNoveltyMin={calibration.derived_unknown_novelty_min.toFixed(3)}
+                </span>
+                .
+              </p>
+              <p className="mt-2">
+                Clustering &amp; prototype hyperparameters —{' '}
+                <span className="font-mono tabular-nums text-ink">
+                  cosineEdgeThreshold={calibration.cosine_edge_threshold.toFixed(2)}
+                </span>
+                ,{' '}
+                <span className="font-mono tabular-nums text-ink">
+                  minClusterSize={calibration.min_cluster_size}
+                </span>
+                ,{' '}
+                <span className="font-mono tabular-nums text-ink">
+                  subcentersPerClass={calibration.subcenters_per_class}
+                </span>
+                .
+              </p>
+            </>
           )}
         </div>
         <div>

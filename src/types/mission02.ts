@@ -156,6 +156,8 @@ export interface CalibrationSummary {
   derived_known_ood_max: number;
   derived_unknown_ood_min: number;
   derived_unknown_novelty_min: number;
+  cosine_edge_threshold: number;
+  min_cluster_size: number;
 }
 
 export interface RunAuditSummary {

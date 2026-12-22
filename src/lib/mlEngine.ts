@@ -737,6 +737,8 @@ export async function runMission02Pipeline(args: {
         derived_known_ood_max: config.knownOodMax,
         derived_unknown_ood_min: config.unknownOodMin,
         derived_unknown_novelty_min: config.unknownNoveltyMin,
+        cosine_edge_threshold: config.cosineEdgeThreshold,
+        min_cluster_size: config.minClusterSize,
       },
       habitatPriors: HABITAT_PRIOR_TABLE,
       sourceLabel: `Uploaded 22-col CSV · ${manifest.fileName}`,
@@ -1329,8 +1331,13 @@ export async function runMission02Pipeline(args: {
     const eOod = energyOodScore(rawCombinedLogits, 1.0);
     const mspOod = 1 - calConf;
 
+    const bioIntegrity = Math.max(0.25, Math.min(1, (r.bioEnergy - 0.30) / 0.35));
+    const snrIntegrity = Math.max(0.25, Math.min(1, (r.snrDb + 3) / 8));
     const oodScore = Math.max(0, Math.min(1, 0.36 * eOod + 0.28 * mspOod + 0.36 * protoDist));
-    const noveltyScore = Math.max(0, Math.min(1, 0.48 * protoDist + 0.34 * knnNovelty[idx] + 0.18 * eOod));
+    const noveltyScore = Math.max(
+      0,
+      Math.min(1, (0.48 * protoDist + 0.34 * knnNovelty[idx] + 0.18 * eOod) * bioIntegrity * snrIntegrity)
+    );
 
     let aTopIdx = -1;
     let vTopIdx = -1;
@@ -1406,8 +1413,8 @@ export async function runMission02Pipeline(args: {
         (!c.audioPresent || c.raw.snrDb >= 2.0) &&
         (!c.imagePresent || c.raw.blurScore >= 0.45)
     );
-    const calPool = cleanKnown.length >= 6 ? cleanKnown : scoredCandidates.filter(isKnownLabelRow);
-    if (calPool.length >= 3) {
+    const calPool = cleanKnown;
+    if (calPool.length >= 6) {
       const knownOods = calPool.map((c) => c.oodScore);
       const knownNovs = calPool.map((c) => c.noveltyScore);
       const oodStats = meanAndStd(knownOods);
@@ -1424,7 +1431,15 @@ export async function runMission02Pipeline(args: {
       log(
         `Auto-derived open-set thresholds from ${calPool.length} clean known rows: knownOodMax=${effKnownOodMax.toFixed(3)}, unknownOodMin=${effUnknownOodMin.toFixed(3)}, unknownNoveltyMin=${effUnknownNoveltyMin.toFixed(3)}.`
       );
+    } else {
+      log(
+        `Warning: fewer than 6 clean labeled known rows (${calPool.length}) — falling back to config open-set thresholds: knownOodMax=${effKnownOodMax.toFixed(3)}, unknownOodMin=${effUnknownOodMin.toFixed(3)}, unknownNoveltyMin=${effUnknownNoveltyMin.toFixed(3)}.`
+      );
     }
+  } else if (!hasGroundTruth) {
+    log(
+      `No labels present for threshold calibration — using config fallback open-set thresholds: knownOodMax=${effKnownOodMax.toFixed(3)}, unknownOodMin=${effUnknownOodMin.toFixed(3)}, unknownNoveltyMin=${effUnknownNoveltyMin.toFixed(3)}.`
+    );
   }
 
   // Stage 7 (Pass 2): Strict 4-way Triage (UNKNOWN_CLUSTER evaluated BEFORE modality/habitat conflicts)
@@ -1476,8 +1491,13 @@ export async function runMission02Pipeline(args: {
       triage = 'ENVIRONMENTAL_NOISE';
       predSpecies = 'ENVIRONMENTAL_NOISE';
       explanation = `Low bio-energy (${r.bioEnergy.toFixed(2)}) with degraded signal (SNR ${r.snrDb >= 0 ? '+' : ''}${r.snrDb.toFixed(1)} dB, blur ${r.blurScore.toFixed(2)}); routed out prior to clustering.`;
-    } else if (c.oodScore >= effUnknownOodMin && c.noveltyScore >= effUnknownNoveltyMin) {
-      // Unknown check runs BEFORE modality/habitat conflict checks so novel taxa are never hijacked into REVIEW
+    } else if (
+      c.oodScore >= effUnknownOodMin &&
+      c.noveltyScore >= effUnknownNoveltyMin &&
+      !(c.audioVsImageConflict && Math.min(c.aTopConf, c.vTopConf) >= 0.8)
+    ) {
+      // Unknown check runs BEFORE modality/habitat conflict checks so novel taxa are never hijacked into REVIEW,
+      // while two highly confident contradictory known-species signals still resolve to REVIEW_CONFLICT_OR_LOW_CONF
       triage = 'UNKNOWN_CLUSTER';
       predSpecies = 'UNCATALOGUED_TAXA';
       explanation = `Strong open-set signal (OOD ${c.oodScore.toFixed(2)}, novelty ${c.noveltyScore.toFixed(2)}) outside all ${knownClasses.length} fitted sub-centers.`;
@@ -1898,6 +1918,8 @@ export async function runMission02Pipeline(args: {
       derived_known_ood_max: effKnownOodMax,
       derived_unknown_ood_min: effUnknownOodMin,
       derived_unknown_novelty_min: effUnknownNoveltyMin,
+      cosine_edge_threshold: config.cosineEdgeThreshold,
+      min_cluster_size: config.minClusterSize,
     },
     habitatPriors,
     sourceLabel: manifest

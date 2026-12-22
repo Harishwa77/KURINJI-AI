@@ -144,7 +144,7 @@ export const MysteryQueueView: React.FC<MysteryQueueViewProps> = ({
             {counts.KNOWN_SPECIES}
             <span className="text-xs font-normal text-ink-muted ml-1.5">records</span>
           </p>
-          <p className="text-xs text-ink-secondary mt-1">Calibrated conf ≥ 0.68 · OOD ≤ 0.46</p>
+          <p className="text-xs text-ink-secondary mt-1">Calibrated conf ≥ 0.65 · auto OOD gate</p>
         </div>
         <div className="bg-surface border border-line rounded-md p-4">
           <p className="text-xs text-ink-muted">Environmental Noise Scrubbed</p>
@@ -172,8 +172,8 @@ export const MysteryQueueView: React.FC<MysteryQueueViewProps> = ({
       ) : (
         <div className="bg-surface border border-line rounded-md px-4 py-3 flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div className="text-xs text-ink-secondary">
-            <span className="font-semibold text-ink">Guided Demo (Synthetic Data):</span>{' '}
-            Inspect signature proof cases or{' '}
+            <span className="font-semibold text-ink">Benchmark Replay Exemplars:</span>{' '}
+            Inspect verified pipeline outputs or{' '}
             <button onClick={onOpenUpload} className="underline text-accent hover:text-accent-hover font-medium">
               upload your own data
             </button>
@@ -183,27 +183,27 @@ export const MysteryQueueView: React.FC<MysteryQueueViewProps> = ({
               onClick={() => onJumpToDemo('known_win')}
               className="px-3 py-1.5 text-xs font-medium bg-surface-muted hover:bg-line text-ink rounded transition-colors whitespace-nowrap shrink-0"
             >
-              1. Known Win (SHL_0001)
+              1. Known Win (UPL_0040)
             </button>
-          <button
-            onClick={() => onJumpToDemo('conflict_catch')}
-            className="px-3 py-1.5 text-xs font-medium bg-surface-muted hover:bg-line text-ink rounded transition-colors whitespace-nowrap shrink-0"
-          >
-            2. Conflict Catch (SHL_0014)
-          </button>
-          <button
-            onClick={() => onJumpToDemo('noise_scrub')}
-            className="px-3 py-1.5 text-xs font-medium bg-surface-muted hover:bg-line text-ink rounded transition-colors whitespace-nowrap shrink-0"
-          >
-            3. Noise Scrub (SHL_0028)
-          </button>
-          <button
-            onClick={() => onJumpToDemo('novel_cluster')}
-            className="px-3 py-1.5 text-xs font-medium bg-accent text-white hover:bg-accent-hover rounded transition-colors whitespace-nowrap shrink-0"
-          >
-            4. Novel Cluster (SHL_0042)
-          </button>
-        </div>
+            <button
+              onClick={() => onJumpToDemo('conflict_catch')}
+              className="px-3 py-1.5 text-xs font-medium bg-surface-muted hover:bg-line text-ink rounded transition-colors whitespace-nowrap shrink-0"
+            >
+              2. Conflict Catch (UPL_0063)
+            </button>
+            <button
+              onClick={() => onJumpToDemo('noise_scrub')}
+              className="px-3 py-1.5 text-xs font-medium bg-surface-muted hover:bg-line text-ink rounded transition-colors whitespace-nowrap shrink-0"
+            >
+              3. Noise Scrub (UPL_0095)
+            </button>
+            <button
+              onClick={() => onJumpToDemo('novel_cluster')}
+              className="px-3 py-1.5 text-xs font-medium bg-accent text-white hover:bg-accent-hover rounded transition-colors whitespace-nowrap shrink-0"
+            >
+              4. Novel Cluster (UPL_0083)
+            </button>
+          </div>
       </div>
       )}
 

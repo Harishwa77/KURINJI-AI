@@ -1,4 +1,4 @@
-"""Strict CLI inference contract for Mission 02 — Beyond the Canopy.
+"""Strict CLI inference contract for Mission 02 — Kurinji AI.
 
 Usage:
     python -m src.cli.predict --manifest mission02_upload_benchmark.csv \
@@ -352,7 +352,7 @@ def run_predict(
         for idx, rec in enumerate(loaded_records)
     ]
 
-    # Auto-derive thresholds strictly from clean labeled known rows ONLY
+    # Auto-derive thresholds strictly from clean labeled known rows ONLY (>= 6 required)
     tri_cfg = cfg["triage"]
     if cal_cfg.get("auto_derive_thresholds", True) and known_indices:
         clean_known = [
@@ -363,14 +363,34 @@ def run_predict(
             and ((not scored_list[i]["audio_present"]) or loaded_records[i]["snr_db"] >= 2.0)
             and ((not scored_list[i]["image_present"]) or loaded_records[i]["blur_score"] >= 0.45)
         ]
-        cal_pool = clean_known if len(clean_known) >= 6 else known_indices
-        th_info = derive_open_set_thresholds(
-            [scored_list[i]["ood_score"] for i in cal_pool],
-            [scored_list[i]["novelty_score"] for i in cal_pool],
-            fallback_known_ood_max=float(tri_cfg["known_ood_max"]),
-            fallback_unknown_ood_min=float(tri_cfg["unknown_ood_min"]),
-            fallback_unknown_novelty_min=float(tri_cfg["unknown_novelty_min"]),
-        )
+        if len(clean_known) >= 6:
+            th_info = derive_open_set_thresholds(
+                [scored_list[i]["ood_score"] for i in clean_known],
+                [scored_list[i]["novelty_score"] for i in clean_known],
+                fallback_known_ood_max=float(tri_cfg["known_ood_max"]),
+                fallback_unknown_ood_min=float(tri_cfg["unknown_ood_min"]),
+                fallback_unknown_novelty_min=float(tri_cfg["unknown_novelty_min"]),
+            )
+            print(
+                f"Auto-derived open-set thresholds from {len(clean_known)} clean known rows: "
+                f"knownOodMax={th_info['known_ood_max']:.3f}, "
+                f"unknownOodMin={th_info['unknown_ood_min']:.3f}, "
+                f"unknownNoveltyMin={th_info['unknown_novelty_min']:.3f}."
+            )
+        else:
+            th_info = {
+                "auto_derived": False,
+                "known_ood_max": float(tri_cfg["known_ood_max"]),
+                "unknown_ood_min": float(tri_cfg["unknown_ood_min"]),
+                "unknown_novelty_min": float(tri_cfg["unknown_novelty_min"]),
+            }
+            print(
+                f"Warning: fewer than 6 clean labeled known rows ({len(clean_known)}) — "
+                f"falling back to config open-set thresholds: "
+                f"knownOodMax={th_info['known_ood_max']:.3f}, "
+                f"unknownOodMin={th_info['unknown_ood_min']:.3f}, "
+                f"unknownNoveltyMin={th_info['unknown_novelty_min']:.3f}."
+            )
     else:
         th_info = {
             "auto_derived": False,
@@ -378,6 +398,13 @@ def run_predict(
             "unknown_ood_min": float(tri_cfg["unknown_ood_min"]),
             "unknown_novelty_min": float(tri_cfg["unknown_novelty_min"]),
         }
+        if not known_indices:
+            print(
+                "No labels present for threshold calibration — using config fallback open-set thresholds: "
+                f"knownOodMax={th_info['known_ood_max']:.3f}, "
+                f"unknownOodMin={th_info['unknown_ood_min']:.3f}, "
+                f"unknownNoveltyMin={th_info['unknown_novelty_min']:.3f}."
+            )
 
     # Pass 2: strict 4-way triage (UNKNOWN_CLUSTER before conflict flags)
     results: List[Dict[str, Any]] = []
@@ -509,7 +536,7 @@ def run_predict(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Mission 02 — Beyond the Canopy CLI")
+    parser = argparse.ArgumentParser(description="Mission 02 — Kurinji AI CLI")
     parser.add_argument("--manifest", required=True, help="Input manifest (.parquet or .csv)")
     parser.add_argument("--config", required=True, help="Path to configs/mission02.yaml")
     parser.add_argument("--preset", default=None, help="Optional config preset name (e.g. mission02_benchmark)")

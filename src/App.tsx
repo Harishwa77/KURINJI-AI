@@ -10,6 +10,8 @@ import { ScorecardView } from './components/ScorecardView';
 import { UploadRunView } from './components/UploadRunView';
 import { exportPredictionsCsv } from './lib/csvExport';
 import {
+  BENCHMARK_CALIBRATION,
+  BENCHMARK_SOURCE_LABEL,
   buildMissionPredictions,
   CLUSTER_SUMMARIES,
   HABITAT_PRIOR_TABLE,
@@ -38,7 +40,9 @@ export default function App() {
   const demoRows = useMemo(() => buildMissionPredictions(), []);
   const [activeTab, setActiveTab] = useState<NavTab>('queue');
   const [replayMode, setReplayMode] = useState<ReplayMode>('snapshot');
-  const [selectedSampleId, setSelectedSampleId] = useState<string>('SHL_0042');
+  const [selectedSampleId, setSelectedSampleId] = useState<string>(
+    CLUSTER_SUMMARIES[0]?.medoid_sample_id ?? demoRows[0]?.sample_id ?? 'UPL_0083'
+  );
   const [uploadedResult, setUploadedResult] = useState<PipelineRunResult | null>(null);
 
   const baseRows = uploadedResult ? uploadedResult.rows : demoRows;
@@ -50,7 +54,7 @@ export default function App() {
     : HABITAT_PRIOR_TABLE;
   const sourceLabel = uploadedResult
     ? uploadedResult.sourceLabel
-    : 'Synthetic Proxy Snapshot · Demo Mode';
+    : BENCHMARK_SOURCE_LABEL;
   const isRealUpload = Boolean(uploadedResult?.isRealUpload);
 
   // Apply deterministic dataset replay transforms for instant stress testing
@@ -129,7 +133,7 @@ export default function App() {
   const handleResetToDemo = () => {
     setUploadedResult(null);
     setReplayMode('snapshot');
-    setSelectedSampleId('SHL_0042');
+    setSelectedSampleId(CLUSTER_SUMMARIES[0]?.medoid_sample_id ?? demoRows[0]?.sample_id ?? 'UPL_0083');
   };
 
   return (
@@ -141,7 +145,7 @@ export default function App() {
             onClick={() => setActiveTab('queue')}
             className="text-base sm:text-lg font-semibold tracking-tight text-ink whitespace-nowrap shrink-0"
           >
-            Beyond the Canopy
+            Kurinji AI
           </button>
 
           <nav
@@ -237,7 +241,7 @@ export default function App() {
           <ScorecardView
             scorecard={activeScorecard}
             rocPoints={activeRocPoints}
-            calibration={uploadedResult?.calibration ?? null}
+            calibration={uploadedResult?.calibration ?? BENCHMARK_CALIBRATION}
             sourceLabel={sourceLabel}
             isRealUpload={isRealUpload}
           />
@@ -246,9 +250,11 @@ export default function App() {
 
       <footer className="border-t border-line bg-surface mt-auto">
         <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-ink-muted">
-          <span>Beyond the Canopy · Nilgiri Biodiversity Discovery Observatory</span>
+          <span>Kurinji AI · Nilgiri Biodiversity Discovery Observatory</span>
           <span>
-            {isRealUpload ? 'Live Uploaded Dataset Active' : 'Synthetic Proxy Demo Mode · Upload Real Data Anytime'}
+            {isRealUpload
+              ? 'Live Uploaded Dataset Active'
+              : 'Benchmark Replay Snapshot · 102 Unique Records · Upload Real Data Anytime'}
           </span>
         </div>
       </footer>
