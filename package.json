@@ -1,5 +1,6 @@
 {
-  "name": "react-example",
+  "name": "kurinji-ai",
+  "description": "Kurinji AI: Open-set multimodal biodiversity discovery engine fusing PCEN/STFT bioacoustics, camera-trap quality scoring, CORAL-lite residual debiasing, Free-Energy + k-NN novelty gating, ecological priors, and bootstrap-stable cosine graph clustering.",
   "private": true,
   "version": "0.0.0",
   "type": "module",

@@ -1,6 +1,6 @@
 {
-  "name": "Beyond the Canopy",
-  "description": "Multimodal AI biodiversity discovery, open-set triage, nuisance-free clustering, and stress-test observatory for Nilgiri montane ecosystems.",
+  "name": "Kurinji AI",
+  "description": "Kurinji AI: Open-set multimodal biodiversity discovery engine fusing PCEN/STFT bioacoustics, camera-trap quality scoring, CORAL-lite residual debiasing, Free-Energy + k-NN novelty gating, ecological priors, and bootstrap-stable cosine graph clustering.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
